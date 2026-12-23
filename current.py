@@ -24,7 +24,7 @@ try:
 except ImportError:
     guard = None
 try:
-    import numpy as np          # only the gas lab needs it
+    import numpy as np          # only kiwi utopia needs it
     import pygame.surfarray     # noqa
 except ImportError:
     np = None
@@ -212,8 +212,8 @@ DEFS = {
     'BUTTON':  ONE_IN,                                  # passes signal for 1 tick
     'GATE':    dict(w=3, h=2, pins=[(0, 1, 'in'), (3, 1, 'out'), (1, 0, 'in')]),  # EN on top
     'CLOCK':   dict(w=3, h=2, pins=[(3, 1, 'out')]),    # blinks, click to change speed
-    'GAS IN':  dict(w=3, h=2, pins=[(3, 1, 'out')]),    # signal from a gas lab link, click for its id
-    'GAS OUT': dict(w=3, h=2, pins=[(0, 1, 'in')]),     # sends its input to the gas lab link with the same id
+    'GAS IN':  dict(w=3, h=2, pins=[(3, 1, 'out')]),    # signal from a kiwi utopia link, click for its id
+    'GAS OUT': dict(w=3, h=2, pins=[(0, 1, 'in')]),     # sends its input to the kiwi utopia link with the same id
     'DELAY':   dict(w=3, h=2, pins=[(0, 1, 'in'), (3, 1, 'out')]),    # same signal, N ticks late
     'EXTENDER': dict(w=3, h=2, pins=[(0, 1, 'in'), (3, 1, 'out')]),   # keeps it high N ticks longer
     'LAMP':    dict(w=2, h=2, pins=[(0, 1, 'in')]),
@@ -262,7 +262,7 @@ HELP2 = [('enter', 'compile / build'), ('drag from panel', 'add a part'), ('pin 
          ('drag chip to panel', 'save it as a chip'),
          ('wheel', 'zoom'), ('rmb drag', 'pan'), ('home', 'reset view'), ('rmb click', 'delete'),
          ('double-click', 'rename'), ('space / n', 'pause / step'), ('up / down', 'speed'),
-         ('l', 'light / dark'), ('tab', 'gas lab'), ('` (backtick)', 'script panel'),
+         ('l', 'light / dark'), ('tab', 'kiwi utopia'), ('` (backtick)', 'script panel'),
          ('ctrl+enter', 'run script'), ('ctrl+f', 'search parts'), ('f5', 'check for update')]
 S_HELP = [('on NAME', 'switch on'), ('off NAME', 'switch off'), ('toggle NAME', 'flip a switch'),
           ('press NAME', 'press a button'), ('wait 10', 'ticks (or 0.5s, 200ms)'),
@@ -1557,6 +1557,7 @@ class Compiled:
 # ---------------------------------------------------------------- app
 class App:
     def __init__(self):
+        self.gas_opts = dict(vol=0.7, mute=0, smoke=1, gpu=0, big=0)      # kiwi utopia settings
         self.parts = []
         self.wires = []     # (partA, pinA, partB, pinB)
         self.drag = None
@@ -2273,6 +2274,7 @@ class App:
         data = dict(
             version=2, made_by=AUTHOR, rate=self.rate, light=self.light,
             view=[CAMX, CAMY, ZOOM], script=self.ed.text(), dock=self.dock_open, dock_h=self.dock_h,
+            gas=self.gas_opts,
             parts=[self.part_to_dict(p) for p in self.parts],
             wires=[[idx[a.uid], ia, idx[b.uid], ib] for a, ia, b, ib in self.wires])
         try:
@@ -2319,6 +2321,8 @@ class App:
                 ZOOM = max(MIN_ZOOM, min(MAX_ZOOM, float(v[2])))
             if isinstance(data.get('script'), str):
                 self.ed.set_text(data['script'][:20000])
+            if isinstance(data.get('gas'), dict):
+                self.gas_opts.update({k: v for k, v in data['gas'].items() if k in self.gas_opts and isinstance(v, (int, float))})
             self.dock_open = bool(data.get('dock'))
             self.dock_h = max(130, min(600, int(data.get('dock_h', 260))))
             set_theme(self.light)
@@ -2941,7 +2945,7 @@ class App:
             self.delete_sel()
         elif k == pygame.K_TAB:
             if np is None:
-                self.say('gas lab needs numpy (pip install numpy)')
+                self.say('kiwi utopia needs numpy (pip install numpy)')
             else:
                 self.mode = 'gas'
         elif k == pygame.K_g and not ctrl:
@@ -3468,7 +3472,7 @@ class App:
         compact = W < 940
         x0 = 10 if compact else 176
         b = [(pygame.Rect(x0, y, 84, h), 'noop', 'Circuits', 'seg_on'),
-             (pygame.Rect(x0 + 84, y, 84, h), 'gas', 'Gas lab', 'seg')]
+             (pygame.Rect(x0 + 84, y, 84, h), 'gas', 'Kiwi Utopia', 'seg')]
         cw = lay['work'].w
         x = x0 + 190 if compact else max(368, (cw - 330) // 2 + 100)
         b.append((pygame.Rect(x, y, 92, h), 'run', 'Stop' if self.running else 'Run', 'primary'))
@@ -3524,7 +3528,7 @@ class App:
             self.help_open = not self.help_open
         elif act == 'gas':
             if np is None:
-                self.say('gas lab needs numpy (pip install numpy)')
+                self.say('kiwi utopia needs numpy (pip install numpy)')
             else:
                 self.mode = 'gas'
         elif act == 'chipsave':
@@ -4115,21 +4119,21 @@ class App:
                 self.label(surf, 'OK', TEXT, btn.center)
 
 
-# ---------------------------------------------------------------- gas lab
+# ---------------------------------------------------------------- kiwi utopia (gas lab)
 GW, GH = 224, 152           # gas grid size in cells
 G_SPECIES = ['N2', 'O2', 'H2', 'C3H8', 'CH4', 'CO2', 'H2O', 'He',
-             'Ar', 'Ne', 'NH3', 'CO', 'C4H10', 'C2H2', 'C2H5OH', 'Cl2', 'SF6', 'C12H26']
+             'Ar', 'Ne', 'NH3', 'CO', 'C4H10', 'C2H2', 'C2H5OH', 'Cl2', 'SF6', 'C12H26', 'PLASMA']
 G_IDX = {s: i for i, s in enumerate(G_SPECIES)}
-G_MASS = [28, 32, 2, 44, 16, 44, 18, 4, 40, 20, 17, 28, 58, 26, 46, 71, 146, 170]                 # g/mol
-G_CV = [2.5, 2.5, 2.5, 8.0, 3.3, 3.5, 3.0, 1.5, 1.5, 1.5, 3.4, 2.5, 10.5, 4.0, 8.0, 3.1, 10.0, 14.0]         # heat capacity, in units of R
+G_MASS = [28, 32, 2, 44, 16, 44, 18, 4, 40, 20, 17, 28, 58, 26, 46, 71, 146, 170, 2]                 # g/mol
+G_CV = [2.5, 2.5, 2.5, 8.0, 3.3, 3.5, 3.0, 1.5, 1.5, 1.5, 3.4, 2.5, 10.5, 4.0, 8.0, 3.1, 10.0, 14.0, 1.5]         # heat capacity, in units of R
 G_COLOR = [(46, 66, 108), (60, 100, 160), (130, 70, 190), (170, 145, 40), (60, 140, 85),
            (110, 110, 110), (90, 150, 180), (180, 100, 150),
            (120, 90, 200), (230, 90, 110), (200, 215, 110), (150, 120, 90), (205, 130, 60),
-           (240, 190, 90), (190, 120, 170), (150, 200, 60), (90, 205, 190), (200, 150, 40)]
+           (240, 190, 90), (190, 120, 170), (150, 200, 60), (90, 205, 190), (200, 150, 40), (190, 70, 255)]
 G_NICE = {'N2': 'N2', 'O2': 'O2', 'H2': 'H2', 'C3H8': 'propane', 'CH4': 'methane',
           'CO2': 'CO2', 'H2O': 'steam', 'He': 'He', 'Ar': 'argon', 'Ne': 'neon', 'NH3': 'ammonia',
           'CO': 'CO', 'C4H10': 'butane', 'C2H2': 'acetylene', 'C2H5OH': 'ethanol', 'Cl2': 'chlorine',
-          'SF6': 'SF6', 'C12H26': 'diesel'}
+          'SF6': 'SF6', 'C12H26': 'diesel', 'PLASMA': 'plasma'}
 # fuel: (O2 needed per fuel, products, heat released / R per mol, activation temp K)
 G_FUELS = {'H2': (0.5, {'H2O': 1}, 29100, 7000),
            'C3H8': (5, {'CO2': 3, 'H2O': 4}, 245800, 8500),
@@ -4151,12 +4155,14 @@ G_SOLIDS = [None, ('WALL', 60, (150, 160, 178)), ('STEEL', 0, (100, 108, 122)),
             ('VENT', 60, (70, 70, 80)), ('LINK', 60, (235, 235, 245)),
             ('RELIEF VALVE', 0, (215, 110, 170)), ('EXCHANGER', 60, (150, 152, 168)),
             ('TURBINE', 60, (215, 205, 90)), ('URANIUM', 60, (110, 190, 70)),
-            ('CONTROL ROD', 60, (70, 72, 92))]
+            ('CONTROL ROD', 60, (70, 72, 92)), ('MAGNET', 60, (176, 62, 84))]
 G_WALL, G_STEEL, G_GLASS, G_IGNITER, G_VALVE, G_SENSOR = 1, 2, 3, 4, 5, 6
 G_FILTER, G_CHECK, G_HEATER, G_COOLER, G_PUMP, G_SOURCE, G_VENT, G_LINK = 7, 8, 9, 10, 11, 12, 13, 14
 G_RELIEF, G_EXCH, G_TURB = 15, 16, 17
 G_TOUGH = (G_VALVE, G_FILTER, G_CHECK, G_PUMP, G_RELIEF)      # these never break
-G_URAN, G_CTRL = 18, 19
+G_URAN, G_CTRL, G_MAGNET = 18, 19, 20
+G_LINKABLE = (G_VALVE, G_IGNITER, G_CTRL, G_MAGNET)     # parts a sensor / circuit link can drive
+G_LINK_MATS = ('VALVE', 'IGNITER', 'CONTROL ROD', 'MAGNET')
 G_THERM = (G_EXCH, G_URAN, G_CTRL)      # solid parts that keep their own temperature and trade heat with the gas
 G_THERM_C = np.zeros(256, np.float32)
 G_THERM_C[G_EXCH], G_THERM_C[G_URAN], G_THERM_C[G_CTRL] = 3.0, 6.0, 3.0
@@ -4179,7 +4185,7 @@ G_TURB_P = 0.4          # pressure across the blades turns the rotor
 G_TURB_D = 0.1          # gas drag on the blades (what limits the spin)
 G_TURB_COUPLE = 0.3     # how hard the rotor drags the gas along (and the gas drags it)
 G_HEAT_LEVELS = [400, 600, 900, 1400, 2200]     # K
-G_COOL_LEVELS = [270, 230, 180, 120, 77]        # K
+G_COOL_LEVELS = [270, 230, 180, 120, 77, 20, 4]        # K
 G_RATE = 0.12       # source emit rate per step
 G_PUMP_PMAX = 0      # pumps stall when what's ahead of them gets this thick (atm), 0 = never (hard mode sets 20)
 G_CELL_M = 0.05      # one cell is 5 cm wide and 1 m deep, so 1 atm on one cell face = 5066 N
@@ -4187,8 +4193,8 @@ G_DEPTH_M = 1.0
 G_STEP_S = 0.005     # seconds per sim step, for impulse
 G_PUMP_V = 0.45     # pump face speed
 # signals shared with the circuit side (GAS IN / GAS OUT parts): link id -> 0/1
-GAS_TX = {}         # gas lab -> circuits
-GAS_RX = {}         # circuits -> gas lab
+GAS_TX = {}         # kiwi utopia -> circuits
+GAS_RX = {}         # circuits -> kiwi utopia
 # sensors: palette name -> type. block sensors look 5 cells ahead, temp/pressure check the cells touching them
 G_SENSOR_TYPES = {'BLK SENSOR': 'block', 'TEMP SENSOR': 'temp', 'PRES SENSOR': 'press', 'HINGE SENSOR': 'hinge', 'TIMER': 'timer'}
 G_SENSOR_KINDS = ['block', 'temp', 'press', 'hinge', 'timer']
@@ -4220,10 +4226,50 @@ G_DIR_NAMES = ['right', 'down', 'left', 'up']
 G_SENSE_RANGE = 5
 G_VALVE_OPEN = (70, 200, 100)
 G_BLOCK_COLOR, G_BLOCK_EDGE = (178, 130, 86), (120, 84, 52)
+G_METAL_COLOR, G_METAL_EDGE = (138, 152, 172), (82, 94, 114)
+# atmosphere + wind tunnel
+G_ATM_MIN, G_ATM_MAX = 0.001, 10.0      # atm
+G_MACH_MAX = 1.6
+G_FAN_RAMP = 0.002      # how fast the fan spins up (cells / step, per step)
+# magnets: one of 4 settings, sign = pull (+) or push (-)
+G_MAG_LEVELS = [('pull', 1.0), ('strong pull', 2.5), ('push', -1.0), ('strong push', -2.5)]
+G_MAG_A = 0.3           # field of one magnet cell
+G_MAG_R = 4.0           # reach (cells) where it starts to fall off
+G_MAG_FMAX = 1.6        # strongest field anywhere
+G_MAG_BLOCK = 0.1       # pull on metal blocks (block gravity is 0.0015), never more than G_MAG_BMAX
+G_MAG_BMAX = 0.02
+# plasma = hydrogen stripped by heat. it can get way hotter than normal gas.
+# readouts show it x10,000 (15,000 in here = 150 million C), the real thing would blow the grid apart
+G_PL_T = 5000.0         # what the brush / a plasma source makes
+G_PL_MAX = 20000.0
+G_PL_ION, G_PL_REC = 4200.0, 2500.0     # H2 turns to plasma above, back to H2 below
+G_PL_LAT = 1500.0       # heat it takes to do that
+G_PL_RF = 260.0         # igniters next to plasma work as heating antennas (K per spark step)
+G_PL_RF_R = 14
+G_PL_RAD = 6e-4         # plasma glows its heat away faster than normal gas
+G_PL_QUENCH = 0.12      # ...and touching a wall kills it, so it needs push magnets around it
+# cold liquids: gas -> (boils at K for 1 atm, critical K: no liquid above that at any pressure, heat to boil it / R in K)
+G_CRYO = {'He': (4.2, 5.2, 10), 'H2': (20.3, 33.1, 109), 'Ne': (27.1, 44.5, 206), 'N2': (77.4, 126.2, 670),
+          'CO': (81.6, 132.9, 726), 'Ar': (87.3, 150.7, 773), 'O2': (90.2, 154.6, 820), 'CH4': (111.7, 190.6, 983),
+          'C2H2': (189.0, 308.3, 2003), 'CO2': (194.7, 304.1, 2350), 'SF6': (209.0, 318.7, 2219), 'C3H8': (231.0, 369.8, 2285),
+          'Cl2': (239.1, 416.9, 2454), 'NH3': (239.8, 405.4, 2808), 'C4H10': (272.7, 425.1, 2694)}
+G_CRYO_IX = [G_IDX[k] for k in G_CRYO]
+G_CRYO_C = {'He': 2.5, 'H2': 2.4}       # heat capacity of the liquid / R per unit, 7 for the rest
+G_CRYO_CAP = 40.0       # liquid a cell can hold: boils off into 40x the gas
+G_CRYO_TRIPLE = 5.1     # atm, CO2 stays solid (dry ice) below this: it falls and piles up but doesn't run
+G_TMIN = 2.0            # K, coldest anything gets
+G_LIQ_MATS = {'LIQUID HELIUM': 'He', 'LIQUID HYDROGEN': 'H2', 'LIQUID NEON': 'Ne', 'LIQUID NITROGEN': 'N2', 'LIQUID ARGON': 'Ar',
+              'LIQUID OXYGEN': 'O2', 'LIQUID METHANE': 'CH4', 'DRY ICE': 'CO2', 'LIQUID PROPANE': 'C3H8', 'LIQUID AMMONIA': 'NH3',
+              'LIQUID CHLORINE': 'Cl2'}
+G_LIQ_COL = np.array([[min(255, int(c * 0.8 + 105)) for c in col] for col in G_COLOR], np.float32) if np is not None else None
+G_LIFT = 4e-4           # sealed boxes of light gas float (balloons)
+G_FUS = dict(K=3e-4, TA=12000.0, HEAT=4e5)   # 2 plasma -> He + a lot of heat
 G_MATS = [('WALL', None), ('STEEL', None), ('GLASS', None), ('BLOCK', None), ('IGNITER', None),
           ('VALVE', None), ('FILTER', None), ('CHECK VALVE', None), ('HEATER', None),
           ('COOLER', None), ('PUMP', None), ('SOURCE', None), ('VENT', None), ('LINK', None),
           ('RELIEF VALVE', None), ('EXCHANGER', None), ('TURBINE', None), ('URANIUM', None), ('CONTROL ROD', None),
+          *[(m, None) for m in G_LIQ_MATS],
+          ('MAGNET', None), ('METAL BLOCK', None), ('PLASMA', {'PLASMA': 1}),
           ('SHAFT', None), ('COG', None), ('HINGE', None), ('ROD', None), ('CHAIN', None), ('WHEEL', None),
           ('BLK SENSOR', None), ('TEMP SENSOR', None), ('PRES SENSOR', None), ('HINGE SENSOR', None), ('TIMER', None), ('THRUST PROBE', None),
           ('AIR', G_AIR), ('HYDROGEN', {'H2': 1}),
@@ -4240,9 +4286,9 @@ G_SOLID_MATS = {'WALL': G_WALL, 'STEEL': G_STEEL, 'GLASS': G_GLASS, 'IGNITER': G
                 'VALVE': G_VALVE, 'FILTER': G_FILTER, 'CHECK VALVE': G_CHECK, 'HEATER': G_HEATER,
                 'COOLER': G_COOLER, 'PUMP': G_PUMP, 'SOURCE': G_SOURCE, 'VENT': G_VENT,
                 'RELIEF VALVE': G_RELIEF, 'EXCHANGER': G_EXCH, 'TURBINE': G_TURB,
-                'URANIUM': G_URAN, 'CONTROL ROD': G_CTRL}
+                'URANIUM': G_URAN, 'CONTROL ROD': G_CTRL, 'MAGNET': G_MAGNET}
 G_DEFAULT_AUX = {G_FILTER: G_IDX['H2'], G_CHECK: 0, G_HEATER: 2, G_COOLER: 2, G_PUMP: 0, G_SOURCE: G_IDX['H2'],
-                 G_RELIEF: 2, G_TURB: 0, G_CTRL: 4}
+                 G_RELIEF: 2, G_TURB: 0, G_CTRL: 4, G_MAGNET: 0}
 G_TOOLS = ['BRUSH', 'LINE', 'RECT', 'FILL', 'ERASE', 'SELECT']
 G_K = 0.24          # how hard pressure pushes
 G_DAMP = 0.998      # flow friction
@@ -4271,13 +4317,15 @@ G_CATS = [('WALLS', ['WALL', 'STEEL', 'GLASS', 'BLOCK']),
           ('FLOW', ['VALVE', 'FILTER', 'CHECK VALVE', 'PUMP', 'VENT', 'RELIEF VALVE', 'TURBINE']),
           ('HEAT & POWER', ['HEAT BRUSH', 'COOL BRUSH', 'IGNITER', 'HEATER', 'COOLER', 'EXCHANGER', 'SOURCE', 'URANIUM', 'CONTROL ROD']),
           ('MECHANICS', ['SHAFT', 'COG', 'HINGE', 'ROD', 'CHAIN', 'WHEEL']),
+          ('MAGNETS & PLASMA', ['MAGNET', 'METAL BLOCK', 'PLASMA']),
           ('SENSORS', ['BLK SENSOR', 'TEMP SENSOR', 'PRES SENSOR', 'HINGE SENSOR', 'TIMER', 'LINK', 'THRUST PROBE']),
           ('GASES', ['AIR', 'HYDROGEN', 'PROPANE', 'METHANE', 'OXYGEN', 'HELIUM', 'CO2', 'NITROGEN', 'STEAM', 'ARGON', 'NEON',
                      'AMMONIA', 'CO', 'BUTANE', 'ACETYLENE', 'ETHANOL', 'CHLORINE', 'SF6', 'DIESEL', 'WATER']),
+          ('LIQUIDS', list(G_LIQ_MATS)),
           ('MIXES', ['H2+O2 2:1', 'CH4+O2 1:2', 'C3H8+O2 1:5', 'CO+O2 2:1', 'DIESEL+AIR', 'VACUUM'])]
 G_HELP = ['tab = circuits', 'lmb = tool, rmb = erase', 'wheel = size / scroll', 'e = ignite',
-          'space = pause, . = step', 'up/dn = speed', 'o = air / closed / void', 'g = gravity',
-          'hold p = valves', 'hold k = starter', 'i = pin readout', 'select + ctrl+c/v',
+          'space = pause, . = step', 'up/dn = speed', 'o = air / closed / void / tunnel', 'g = gravity',
+          'hold p = valves', 'hold k = starter', 'hold f = magnets, shift+f = keep on', 'n = sound on / off', 'i = pin readout', 'select + ctrl+c/v',
           'm = symmetry, rmb = erase with tool', 'ctrl+wheel = zoom, mmb = pan', 'v = smooth gas', 't = overlay views',
           'click block = cycle it', 'a = reset air', 'clr: ctrl+sh+del',
           'select + r = physics (moves, spins)', 'shift+r = no spin, box only', 'del = delete selection', 'ctrl+f = search parts',
@@ -4298,6 +4346,8 @@ G_RAMP_P = [(0, (20, 30, 110)), (0.2, (40, 110, 220)), (0.33, (200, 230, 245)), 
 G_RAMP_T = [(0, (10, 10, 40)), (0.2, (60, 20, 120)), (0.45, (200, 40, 50)), (0.7, (255, 150, 30)),
             (0.9, (255, 235, 130)), (1, (255, 255, 255))]
 G_RAMP_S = [(0, (8, 10, 30)), (0.3, (30, 70, 200)), (0.6, (40, 200, 230)), (0.85, (230, 250, 120)), (1, (255, 255, 255))]
+G_EDGES = [('air', 'open to the air outside'), ('closed', 'closed box'), ('void', 'open to space, gas that leaves is gone'),
+           ('tunnel', 'wind tunnel, air blows in on the left and leaves on the right')]
 G_VIEWS = ['normal', 'pressure', 'temperature', 'speed']
 
 
@@ -4595,6 +4645,360 @@ def warm_numba():
     threading.Thread(target=run, daemon=True).start()
 
 
+# ---------------------------------------------------------------- gpu
+# only the plain per-cell math runs here (flow, pressure, heat, burning, pumps, heaters). everything with parts that move or
+# talk to each other stays on the cpu. the shaders do the same steps as the kernels above, see k_force / k_move
+G_GLSL_HEAD = """
+#version 430
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) buffer B0 { float n[]; };
+layout(std430, binding = 1) buffer B1 { float nn[]; };
+layout(std430, binding = 2) buffer B2 { float T[]; };
+layout(std430, binding = 3) buffer B3 { float Tn[]; };
+layout(std430, binding = 4) buffer B4 { vec4 A[]; };        // heat capacity, pressure, density, amount
+layout(std430, binding = 5) buffer B5 { vec2 V[]; };
+layout(std430, binding = 6) buffer B6 { vec2 Vo[]; };
+layout(std430, binding = 7) buffer B7 { uint M[]; };        // 1 solid, 2 near wall, 4 ring, kind << 8, aux << 16, spark << 24
+layout(std430, binding = 8) buffer B8 { vec2 Q[]; };        // outflow limit, heat
+layout(std430, binding = 9) buffer B9 { uint burnt; };
+uniform int W, H, S, edge, k;       // edge: 0 leave alone, 1 closed, 2 air, 3 void, 4 tunnel
+uniform float cv[NSP], Mv[NSP], amb[NSP];
+uniform int slot[NSP];
+uniform float atm, wind, mach, snd, grav, pmax;
+int at(int i, int j) { return i * H + j; }
+int nq(int q, int i, int j) { return (q * W + i) * H + j; }
+bool sol(int i, int j) { return (M[at(i, j)] & 1u) != 0u; }
+int kind(int i, int j) { return int((M[at(i, j)] >> 8) & 255u); }
+int aux(int i, int j) { return int((M[at(i, j)] >> 16) & 255u); }
+"""
+G_GLSL = {
+    'edge': """
+void cell(int i, int j) {
+    if (edge > 0 && (M[at(i, j)] & 4u) != 0u) {
+        for (int q = 0; q < S; q++) n[nq(q, i, j)] = (edge == 1 || edge == 3 || sol(i, j)) ? 0.0 : amb[q];
+        if (edge > 1) T[at(i, j)] = 293.0;
+        if (edge == 4 && i == W - 1 && !sol(i, j) && !sol(i - 1, j)) {
+            float t = 0.0, Tl = T[at(i - 1, j)];
+            for (int q = 0; q < S; q++) t += n[nq(q, i - 1, j)];
+            float pr = t * Tl / 293.0;
+            if (pr > 1e-6) {
+                float f = V[at(W - 2, j)].x < snd ? atm / pr : 1.0;
+                for (int q = 0; q < S; q++) n[nq(q, i, j)] = n[nq(q, i - 1, j)] * f;
+                T[at(i, j)] = Tl;
+            }
+        }
+    }
+    float c = 0.0, t = 0.0, r = 0.0;
+    for (int q = 0; q < S; q++) { float x = n[nq(q, i, j)]; c += cv[q] * x; t += x; r += Mv[q] * x; }
+    A[at(i, j)] = vec4(c, t * T[at(i, j)] / 293.0, r / 29.0 + 0.02, t);
+}""",
+    'force': """
+void cell(int i, int j) {
+    vec4 a = A[at(i, j)];
+    vec2 o = V[at(i, j)];
+    if (i < W - 1) {
+        vec4 b = A[at(i + 1, j)];
+        float ku = min(G_K / (0.5 * (a.z + b.z)), 0.25 / (max(a.y, b.y) + 1e-3));
+        if (j >= 1 && j <= H - 2) {
+            float vb = 0.25 * (V[at(i, j - 1)].y + V[at(i, j)].y + V[at(i + 1, j - 1)].y + V[at(i + 1, j)].y);
+            ku /= 1.0 + G_COLL * vb * vb / 0.08;
+        }
+        o.x += ku * (a.y - b.y);
+    }
+    if (j < H - 1) {
+        vec4 b = A[at(i, j + 1)];
+        float kv = min(G_K / (0.5 * (a.z + b.z)), 0.25 / (max(a.y, b.y) + 1e-3));
+        if (i >= 1 && i <= W - 2) {
+            float ub = 0.25 * (V[at(i - 1, j)].x + V[at(i, j)].x + V[at(i - 1, j + 1)].x + V[at(i, j + 1)].x);
+            kv /= 1.0 + G_COLL * ub * ub / 0.08;
+        }
+        o.y += kv * (a.y - b.y);
+        float rf = 0.5 * (a.z + b.z), pf = 0.5 * (a.y + b.y);
+        if (grav > 0.0 && pf > 0.05) o.y += G_BUOY * clamp((rf - 0.02 - pf) / rf, -3.0, 3.0);
+    }
+    Vo[at(i, j)] = o;
+}""",
+    'visc': """
+void cell(int i, int j) {
+    vec2 c = V[at(i, j)], o = c;
+    if (i < W - 1) {
+        if (i >= 1 && i <= W - 3) o.x += G_VISC * (V[at(i - 1, j)].x + V[at(i + 1, j)].x - 2.0 * c.x);
+        if (j >= 1 && j <= H - 2) o.x += G_VISC * (V[at(i, j - 1)].x + V[at(i, j + 1)].x - 2.0 * c.x);
+    }
+    if (j < H - 1) {
+        if (i >= 1 && i <= W - 2) o.y += G_VISC * (V[at(i - 1, j)].y + V[at(i + 1, j)].y - 2.0 * c.y);
+        if (j >= 1 && j <= H - 3) o.y += G_VISC * (V[at(i, j - 1)].y + V[at(i, j + 1)].y - 2.0 * c.y);
+    }
+    Vo[at(i, j)] = o;
+}""",
+    'adv': """
+// one-way valves and pumps set the flow on their own faces. d: 0 right 1 down 2 left 3 up
+float dev(float x, int i, int j, int ax) {
+    int kd = kind(i, j);
+    if (kd != CHECK && kd != PUMP) return x;
+    int d = aux(i, j) & 3;
+    if ((d & 1) != ax) return 0.0;
+    float f = 0.0;
+    if (kd == PUMP) {
+        f = PUMPV;
+        if (pmax > 0.0) {
+            int a = clamp(i + (d == 0 ? 1 : d == 2 ? -1 : 0), 0, W - 1), b = clamp(j + (d == 1 ? 1 : d == 3 ? -1 : 0), 0, H - 1);
+            f *= clamp((pmax - max(A[at(a, b)].y, A[at(i, j)].y)) / (0.3 * pmax), 0.0, 1.0);
+        }
+    }
+    return d < 2 ? max(x, f) : min(x, -f);
+}
+void cell(int i, int j) {
+    vec2 c = V[at(i, j)], o = vec2(0.0);
+    if (i < W - 1 && !sol(i, j) && !sol(i + 1, j)) {
+        float x = c.x;
+        if (i >= 1 && i <= W - 3) x -= G_ADV * c.x * (x > 0.0 ? x - V[at(i - 1, j)].x : V[at(i + 1, j)].x - x);
+        if (j >= 1 && j <= H - 2) {
+            float b = 0.25 * (V[at(i, j - 1)].y + V[at(i, j)].y + V[at(i + 1, j - 1)].y + V[at(i + 1, j)].y);
+            x -= G_ADV * b * (b > 0.0 ? c.x - V[at(i, j - 1)].x : V[at(i, j + 1)].x - c.x);
+        }
+        x = dev(dev(x * G_DAMP, i, j, 0), i + 1, j, 0);
+        if (edge == 4 || wind > 0.0) {
+            if (i == 0) {
+                float lo = atm * (1.3 + mach * mach), f = clamp((2.0 * lo - A[at(1, j)].y) / lo, 0.0, 1.0);
+                x = f * wind + (1.0 - f) * min(x, 0.0);
+            }
+            if (i == W - 2) x = max(x, 0.0);
+            if (x > 0.3 * wind) x += (1.0 - G_DAMP) * wind;
+        }
+        o.x = clamp(x, -G_UMAX, G_UMAX);
+    }
+    if (j < H - 1 && !sol(i, j) && !sol(i, j + 1)) {
+        float x = c.y;
+        if (j >= 1 && j <= H - 3) x -= G_ADV * c.y * (x > 0.0 ? x - V[at(i, j - 1)].y : V[at(i, j + 1)].y - x);
+        if (i >= 1 && i <= W - 2) {
+            float b = 0.25 * (V[at(i - 1, j)].x + V[at(i, j)].x + V[at(i - 1, j + 1)].x + V[at(i, j + 1)].x);
+            x -= G_ADV * b * (b > 0.0 ? c.y - V[at(i - 1, j)].y : V[at(i + 1, j)].y - c.y);
+        }
+        x = dev(dev(x * G_DAMP, i, j, 1), i, j + 1, 1);
+        o.y = clamp(x, -G_UMAX, G_UMAX);
+    }
+    Vo[at(i, j)] = o;
+}""",
+    'limit': """
+void cell(int i, int j) {
+    float o = 0.0;
+    if (i < W - 1) o += max(V[at(i, j)].x, 0.0);
+    if (i > 0) o -= min(V[at(i - 1, j)].x, 0.0);
+    if (j < H - 1) o += max(V[at(i, j)].y, 0.0);
+    if (j > 0) o -= min(V[at(i, j - 1)].y, 0.0);
+    Q[at(i, j)].x = min(1.0, 0.95 / (o + 1e-9));
+}""",
+    'heat': """
+void cell(int i, int j) {
+    float s = Q[at(i, j)].x, d = 0.0;
+    vec2 v = V[at(i, j)];
+    if (i < W - 1) d += max(v.x, 0.0) * s + min(v.x, 0.0) * Q[at(i + 1, j)].x;
+    if (i > 0) { float x = V[at(i - 1, j)].x; d -= max(x, 0.0) * Q[at(i - 1, j)].x + min(x, 0.0) * s; }
+    if (j < H - 1) d += max(v.y, 0.0) * s + min(v.y, 0.0) * Q[at(i, j + 1)].x;
+    if (j > 0) { float x = V[at(i, j - 1)].y; d -= max(x, 0.0) * Q[at(i, j - 1)].x + min(x, 0.0) * s; }
+    vec4 a = A[at(i, j)];
+    Q[at(i, j)].y = max(a.x * T[at(i, j)] - G_PDV * a.w * T[at(i, j)] * d, 0.0);
+}""",
+    'move': """
+// what crosses a face: x = share of the left/top cell that leaves, y = share of the right/bottom one, z = heat conducted
+vec3 face(int i, int j, int a, int b, float v) {
+    bool op = !(sol(i, j) || sol(a, b));
+    float d = op && kind(i, j) != CHECK && kind(a, b) != CHECK ? G_DIFF : 0.0;
+    float h = op ? G_HEAT * min(A[at(i, j)].x, A[at(a, b)].x) * (T[at(i, j)] - T[at(a, b)]) : 0.0;
+    return vec3(max(v, 0.0) * Q[at(i, j)].x + d, min(v, 0.0) * Q[at(a, b)].x - d, h);
+}
+void cell(int i, int j) {
+    vec3 r = vec3(0.0), l = r, b = r, t = r;
+    if (i < W - 1) r = face(i, j, i + 1, j, V[at(i, j)].x);
+    if (i > 0) l = face(i - 1, j, i, j, V[at(i - 1, j)].x);
+    if (j < H - 1) b = face(i, j, i, j + 1, V[at(i, j)].y);
+    if (j > 0) t = face(i, j - 1, i, j, V[at(i, j - 1)].y);
+    float keep = 1.0 - r.x + l.y - b.x + t.y, c = 0.0;
+    int ir = min(i + 1, W - 1), il = max(i - 1, 0), jb = min(j + 1, H - 1), jt = max(j - 1, 0);
+    for (int q = 0; q < S; q++) {
+        float x = max(n[nq(q, i, j)] * keep - n[nq(q, ir, j)] * r.y + n[nq(q, il, j)] * l.x
+                      - n[nq(q, i, jb)] * b.y + n[nq(q, i, jt)] * t.x, 0.0);
+        nn[nq(q, i, j)] = x;
+        c += cv[q] * x;
+    }
+    float e = Q[at(i, j)].y * keep - Q[at(ir, j)].y * r.y + Q[at(il, j)].y * l.x - Q[at(i, jb)].y * b.y + Q[at(i, jt)].y * t.x
+              - r.z + l.z - b.z + t.z;
+    Tn[at(i, j)] = c > 1e-5 ? max(e, 0.0) / c : 293.0;
+}""",
+    'post': """
+const float HOTK[5] = float[5](HOTLV);
+const float COLDK[7] = float[7](COLDLV);
+void cell(int i, int j) {
+    int c = at(i, j);
+    uint m = M[c];
+    if ((m & 1u) != 0u) {
+        for (int q = 0; q < S; q++) n[nq(q, i, j)] = 0.0;
+        T[c] = 293.0;
+        return;
+    }
+    float t = T[c], tot = 0.0;
+    for (int q = 0; q < S; q++) tot += n[nq(q, i, j)];
+    float p0 = tot * t / 293.0, acc = 0.0, cnt = 0.0;
+    bool vent = false;
+    ivec2 D[4] = ivec2[4](ivec2(1, 0), ivec2(0, 1), ivec2(-1, 0), ivec2(0, -1));
+    for (int d = 0; d < 4; d++) {
+        int a = i + D[d].x, b = j + D[d].y;
+        if (a < 0 || b < 0 || a >= W || b >= H) continue;
+        int kd = kind(a, b), ax = aux(a, b);
+        if (kd == HEATER) { acc += HOTK[min(ax, 4)]; cnt += 1.0; }
+        if (kd == COOLER) { acc += COLDK[min(ax, 6)]; cnt += 1.0; }
+        if (kd == VENT) vent = true;
+        if (kd == SOURCE && p0 < 4.0 && slot[ax] >= 0) {
+            bool again = false;     // two sources of the same gas only count once
+            for (int g = 0; g < d; g++) {
+                int a2 = i + D[g].x, b2 = j + D[g].y;
+                if (a2 >= 0 && b2 >= 0 && a2 < W && b2 < H && kind(a2, b2) == SOURCE && aux(a2, b2) == ax) again = true;
+            }
+            if (!again) n[nq(slot[ax], i, j)] += RATE;
+        }
+    }
+    if (cnt > 0.0 && tot > 1e-3) t += 0.25 * (acc / cnt - t);
+    if (vent) for (int q = 0; q < S; q++) n[nq(q, i, j)] *= 0.85;
+    if (int(m >> 24) > k) t = max(t, 1900.0);
+    BURN
+    t += (293.0 - t) * G_COOL;
+    if ((m & 2u) != 0u) t += (293.0 - t) * G_WALLCOOL;
+    T[c] = clamp(t, TMIN, 5000.0);
+}"""}
+
+
+class GasGPU:
+    # one instance per map size. raises if there is no usable gpu
+    SOFT = ('llvmpipe', 'softpipe', 'swiftshader', 'gdi generic', 'basic render')
+
+    def __init__(self, W, H):
+        import moderngl
+        self.gl = moderngl
+        try:
+            self.ctx = moderngl.create_context(standalone=True, require=430)
+        except Exception:
+            self.ctx = moderngl.create_context(standalone=True, require=430, backend='egl')
+        self.name = str(self.ctx.info.get('GL_RENDERER', 'gpu'))
+        if any(q in self.name.lower() for q in self.SOFT) and not os.environ.get('LOGICSIM_SOFTGPU'):
+            self.free()
+            raise RuntimeError('only a software renderer')
+        self.W, self.H = W, H
+        N = len(G_SPECIES)
+        # burning, one block per fuel
+        burn = ['float tb, b, e, c1; int o2 = slot[%d];' % G_IDX['O2'], 'if (o2 >= 0) {']
+        for f, (nu, prods, dh, ta) in G_FUELS.items():
+            te = f't * pow(clamp(tot, 1.0, 60.0), {G_COMP[f]})' if f in G_COMP else 't'
+            burn.append(f"""{{ int fi = slot[{G_IDX[f]}]; tb = {te};
+    if (fi >= 0 && tb > 650.0 && n[nq(fi, i, j)] > 1e-5 && n[nq(o2, i, j)] > 1e-5) {{
+        b = min({G_BURN}, {G_BURN_A[f]:.9e} * exp(-{float(ta)} / tb)) * min(n[nq(fi, i, j)], n[nq(o2, i, j)] / {float(nu)});
+        c1 = 0.0; for (int q = 0; q < S; q++) c1 += cv[q] * n[nq(q, i, j)];
+        e = c1 * t + b * {dh * G_EFF:.6e};
+        atomicAdd(burnt, uint(b * {dh * G_EFF:.6e}));
+        n[nq(fi, i, j)] -= b; n[nq(o2, i, j)] -= {float(nu)} * b;
+        {' '.join(f'n[nq(slot[{G_IDX[q]}], i, j)] += {float(v)} * b;' for q, v in prods.items())}
+        c1 = 0.0; for (int q = 0; q < S; q++) c1 += cv[q] * n[nq(q, i, j)];
+        t = c1 > 1e-5 ? e / c1 : 293.0;
+    }} }}""")
+        burn.append('}')
+        defs = dict(NSP=N, CHECK=G_CHECK, PUMP=G_PUMP, HEATER=G_HEATER, COOLER=G_COOLER, SOURCE=G_SOURCE, VENT=G_VENT)
+        flt = dict(G_K=G_K, G_COLL=G_COLL, G_BUOY=G_BUOY, G_VISC=G_VISC, G_ADV=G_ADV, G_DAMP=G_DAMP, G_UMAX=G_UMAX, G_PDV=G_PDV,
+                   G_DIFF=G_DIFF, G_HEAT=G_HEAT, G_COOL=G_COOL, G_WALLCOOL=G_WALLCOOL, PUMPV=G_PUMP_V, RATE=G_RATE, TMIN=G_TMIN)
+        lv = lambda a: ', '.join(f'{float(v)}' for v in a)
+        head, rest = G_GLSL_HEAD.strip().split('\n', 1)
+        head += ''.join(f'\n#define {a} {b}' for a, b in defs.items()) + ''.join(f'\n#define {a} {float(b):.9e}' for a, b in flt.items())
+        self.prog = {}
+        for nm, src in G_GLSL.items():
+            src = src.replace('BURN', '\n'.join(burn)).replace('HOTLV', lv(G_HEAT_LEVELS)).replace('COLDLV', lv(G_COOL_LEVELS))
+            main = 'void main() { ivec2 q = ivec2(gl_GlobalInvocationID.xy); if (q.x < W && q.y < H) cell(q.x, q.y); }'
+            self.prog[nm] = self.ctx.compute_shader(f'{head}\n{rest}\n{src}\n{main}')
+        c = W * H * 4
+        mk = lambda size: self.ctx.buffer(reserve=size, dynamic=True)
+        self.b = dict(n=mk(c * N), nn=mk(c * N), T=mk(c), Tn=mk(c), A=mk(c * 4), V=mk(c * 2), Vo=mk(c * 2), M=mk(c), Q=mk(c * 2), burnt=mk(16))
+        self.VV = np.zeros((W, H, 2), np.float32)
+
+    def free(self):
+        try:
+            self.ctx.release()
+        except Exception:
+            pass
+
+    def put(self, nm, **kw):
+        pr = self.prog[nm]
+        for a, v in kw.items():
+            if a in pr:
+                pr[a].value = v
+
+    def go(self, *names):
+        gx, gy = -(-self.W // 8), -(-self.H // 8)
+        for nm in names:
+            self.prog[nm].run(gx, gy)
+            self.ctx.memory_barrier(self.gl.SHADER_STORAGE_BARRIER_BIT)
+
+    def bind(self):
+        for i, nm in enumerate(('n', 'nn', 'T', 'Tn', 'A', 'V', 'Vo', 'M', 'Q', 'burnt')):
+            self.b[nm].bind_to_storage_buffer(i)
+
+    def swap(self, *pairs):
+        b = self.b
+        for x, y in pairs:
+            b[x], b[y] = b[y], b[x]
+        self.bind()
+
+    def run(self, sim, idx, steps=1, full=True):
+        # full = whole sim steps (edges, burning, devices), else only the flow part of one step
+        n, T, W, H, S = sim.n, sim.T, self.W, self.H, len(idx)
+        self.ctx.__enter__()
+        b = self.b
+        b['n'].write(np.ascontiguousarray(n[idx], np.float32))
+        b['T'].write(np.ascontiguousarray(T, np.float32))
+        self.VV[:-1, :, 0] = sim.u
+        self.VV[:, :-1, 1] = sim.v
+        b['V'].write(self.VV)
+        M = sim.solid.astype(np.uint32) | (sim.ring.astype(np.uint32) << 2) | (sim.kind.astype(np.uint32) << 8) \
+            | ((sim.aux.astype(np.uint32) & 255) << 16)
+        if full:
+            M |= (sim.walls_near().astype(np.uint32) << 1) | (np.clip(sim.spark_t, 0, 255).astype(np.uint32) << 24)
+        b['M'].write(M)
+        b['burnt'].write(np.zeros(4, np.uint32))
+        N = len(G_SPECIES)
+        pad = lambda a: tuple(float(x) for x in a) + (0.0,) * (N - S)
+        slot = [-1] * N
+        for i, q in enumerate(idx.tolist()):
+            slot[q] = i
+        edge = {'closed': 1, 'air': 2, 'void': 3, 'tunnel': 4}[sim.edges()] if full else 0
+        kw = dict(W=W, H=H, S=S, edge=edge, cv=pad(sim.cvv[idx]), Mv=pad(sim.Mv[idx]), amb=pad(sim.amb[idx] * sim.atm), slot=tuple(slot),
+                  atm=float(sim.atm), mach=float(sim.mach), snd=float(sim.snd_speed()), grav=float(sim.gravity), pmax=float(G_PUMP_PMAX),
+                  wind=float(sim.fan_v) if sim.tunnel else 0.0, k=0)
+        for nm in self.prog:
+            self.put(nm, **kw)
+        self.bind()
+        for k in range(steps):
+            if full and sim.tunnel:
+                sim.spin_fan()
+                self.put('adv', wind=float(sim.fan_v))
+            self.go('edge', 'force')
+            self.swap(('V', 'Vo'))
+            self.go('visc')
+            self.swap(('V', 'Vo'))
+            self.go('adv')
+            self.swap(('V', 'Vo'))
+            self.go('limit', 'heat', 'move')
+            self.swap(('n', 'nn'), ('T', 'Tn'))
+            if full:
+                self.put('post', k=k)
+                self.go('post')
+        self.ctx.finish()
+        out = np.empty((S, W, H), np.float32)
+        b['n'].read_into(out, size=out.nbytes)
+        n[idx] = out
+        b['T'].read_into(T)
+        b['V'].read_into(self.VV)
+        sim.u[:] = self.VV[:-1, :, 0]
+        sim.v[:] = self.VV[:, :-1, 1]
+        sim.burn_e += float(np.frombuffer(b['burnt'].read(4), np.uint32)[0])
+
+
 class GasSim:
     # 2d gas grid: each cell has amounts of each gas, a temperature, and flow on its faces.
     # walls are static cells, BLOCKs are rigid boxes that get shoved around by the gas
@@ -4613,6 +5017,17 @@ class GasSim:
         self.ring[1:-1, 1:-1] = False
         self.open = True                        # edges open to the outside
         self.void = False                       # ...and the outside is empty space (gas that gets out is gone)
+        self.gpu = None                         # GasGPU when the switch is on and it is worth it
+        self.tunnel = False                     # ...or wind blows in on the left and leaves on the right
+        self.atm = 1.0                          # outside pressure
+        self.mach = 0.5                         # wind tunnel speed
+        self.fan_v = 0.0                        # what the fan does right now (spins up slowly)
+        self.mag_key = False                    # F held: magnets that aren't linked to a sensor
+        self.mag_dirty = True
+        self.mag_src = None                     # pull (+) / push (-) of every magnet cell that is on
+        self.mag_f = None                       # (fx, fy) field they make, None = all off
+        self.burn_e = self.burst_e = self.fus_e = 0.0       # heat released / walls burst since the ui last looked
+        self.burst_x, self.shards = 0.0, 0
         self.probes = {}                        # (x, y) -> thrust probe on a wall cell
         self.gravity = True
         self.starter = False                    # hold k: motor spins the shafts up
@@ -4620,6 +5035,9 @@ class GasSim:
         self.valve_open = np.zeros(shape, bool)
         self.relief_open = np.zeros(shape, bool)    # relief valves that popped open
         self.liq = np.zeros(shape, np.float32)      # liquid water in each cell
+        self.cry = np.zeros((S,) + shape, np.float32)       # cold liquids, per gas
+        self.cryT = np.full(shape, 77, np.float32)          # their temperature
+        self.cry_on = False                     # any of it around?
         self.phi = np.zeros(shape, np.float32)      # neutron flux
         self.mol = np.zeros(shape, np.float32)      # molten fuel in each cell
         self.molT = np.full(shape, 293, np.float32)  # and how hot it is
@@ -4654,11 +5072,23 @@ class GasSim:
         self.debris = []                        # [x, y, vx, vy, life, color] bits of broken walls
         self.cvv = np.array(G_CV, np.float32)
         self.Mv = np.array(G_MASS, np.float32)
+        self.cry_c = np.array([G_CRYO_C.get(g, 7.0) for g in G_SPECIES], np.float32)
         self.amb = self.mix(G_AIR)
         X, Y = np.meshgrid(np.arange(self.W2), np.arange(self.H2), indexing='ij')
         self.X, self.Y = X.astype(np.float32), Y.astype(np.float32)
         self.update_ambient()
         self.reset_air()
+
+    def heat_cap(self, n):
+        return self.weigh(n, self.cvv)
+
+    def weigh(self, n, w):
+        # sum of amount x w over the gases. not a matrix product on purpose: numpy would start its own threads, and those fight with the numba ones (10x slower)
+        ix = [i for i in range(len(n)) if i in self.active]
+        out = np.zeros(n.shape[1:], np.float32)
+        for i in ix:
+            out += w[i] * n[i]
+        return out
 
     def mix(self, comp):
         v = np.zeros(len(G_SPECIES), np.float32)
@@ -4667,14 +5097,90 @@ class GasSim:
         return v
 
     def update_ambient(self):
-        # outside air is a bit denser at the bottom when gravity is on
-        self.amb_field = self.amb[:, None, None] * np.ones((1, 1, self.H2), np.float32)
+        # the air outside, at whatever pressure is set
+        self.amb_field = self.amb[:, None, None] * np.full((1, 1, self.H2), self.atm, np.float32)
         self.amb_ring = np.broadcast_to(self.amb_field, self.n.shape)[:, self.ring].copy()
+
+    def edges(self):
+        return 'tunnel' if self.tunnel else 'void' if self.void else 'air' if self.open else 'closed'
+
+    def set_edges(self, mode):
+        self.open, self.void, self.tunnel = mode != 'closed', mode == 'void', mode == 'tunnel'
+        self.fan_v = 0.0
+        self.rebuild()
+
+    def ring_walls(self, sol):
+        sol[self.ring] = not self.open
+        if self.tunnel:
+            sol[:, 0] = sol[:, -1] = True
+
+    def snd_speed(self):
+        # speed of sound in the outside air (cells / step)
+        P = self.atm
+        return math.sqrt(1.14 * P * min(G_K / (P + 0.02), 0.25 / (P + 0.001)))
+
+    def walls_near(self):
+        # gas cells touching a wall
+        sol = self.solid
+        if self.near_wall is None:
+            w = np.zeros_like(sol)
+            w[1:] |= sol[:-1]
+            w[:-1] |= sol[1:]
+            w[:, 1:] |= sol[:, :-1]
+            w[:, :-1] |= sol[:, 1:]
+            if G_COOLER in self.has:        # a cooler isn't a warm wall, or nothing could get down to 4K
+                cl = self.kind == G_COOLER
+                for dx, dy in G_DIRS:
+                    w &= ~self.shift(cl, dx, dy)
+            self.near_wall = w & ~sol
+        return self.near_wall
+
+    def spin_fan(self):
+        self.fan_v += max(-G_FAN_RAMP, min(G_FAN_RAMP, self.wind() - self.fan_v))
+
+    def wind(self):
+        return min(0.9 * G_UMAX, self.mach * self.snd_speed())
+
+    def outside(self):
+        # gas cells connected to the edge of the world. fills whole straight runs at a time, so it only takes a few passes
+        sol = self.solid.copy()
+        sol[self.ring] = True
+        m = np.zeros(sol.shape, bool)
+        m[1, :] = m[-2, :] = m[:, 1] = m[:, -2] = True
+        m &= ~sol
+        idy = np.cumsum(sol.ravel())
+        idx = np.cumsum(sol.T.ravel())
+        while True:
+            had = m.sum()
+            m = (np.bincount(idy, m.ravel())[idy] > 0).reshape(m.shape) & ~sol
+            m = (np.bincount(idx, m.T.ravel())[idx] > 0).reshape(m.shape[::-1]).T & ~sol
+            if m.sum() == had:
+                return m
+
+    def set_atm(self, P):
+        # new outside pressure: the free air follows right away, anything sealed off keeps what it has
+        P = max(G_ATM_MIN, min(G_ATM_MAX, P))
+        d = P - self.atm
+        old, self.atm = self.atm, P
+        self.update_ambient()
+        if self.void or not d:
+            return
+        m = self.outside()
+        n, T = self.n[:, m], self.T[m]
+        if d < 0:
+            p = np.maximum(n.sum(0) * T / 293, 1e-9)
+            self.n[:, m] = n * np.maximum((p + d) / p, P / old)
+        else:
+            c, ca = self.cvv @ n, float(self.cvv @ self.amb) * d
+            self.n[:, m] = n + self.amb[:, None] * d
+            self.T[m] = (c * T + ca * 293) / (c + ca)
+            self.active |= {0, 1}
 
     def reset_air(self):
         self.n[:] = 0 if self.void else self.amb_field
         self.T[:] = 293
         self.liq[:] = 0
+        self.cry[:] = 0
         self.phi[:] = 0
         self.mol[:] = 0
         self.meltd[:] = 0
@@ -4698,6 +5204,7 @@ class GasSim:
         self.link[:] = -1
         self.valve_open[:] = False
         self.relief_open[:] = False
+        self.mag_src = self.mag_f = None
         self.spark_t[:] = 0
         self.kind[:] = 0
         self.strength[:] = 0
@@ -4712,7 +5219,9 @@ class GasSim:
         for b in self.bodies:
             sol[b['x']:b['x'] + b['w'], b['y']:b['y'] + b['h']] = True
         sol |= self.cogmask
+        self.ring_walls(sol)
         self.solid = sol
+        self.mag_dirty = True
         self.near_wall = None
 
     def body_mask(self, skip=None):
@@ -4724,6 +5233,7 @@ class GasSim:
 
     # editing
     def add_gas(self, mask, comp, amount):
+        T_new = G_PL_T if 'PLASMA' in comp else 293
         mask = mask & ~self.solid
         if not mask.any():
             return
@@ -4731,7 +5241,7 @@ class GasSim:
         self.active |= set(np.nonzero(vec)[0].tolist())
         c_old = (self.n[:, mask] * self.cvv[:, None]).sum(0)
         add_c = float((vec * self.cvv).sum())
-        e = c_old * self.T[mask] + add_c * 293
+        e = c_old * self.T[mask] + add_c * T_new
         self.n[:, mask] += vec[:, None]
         self.T[mask] = e / np.maximum(c_old + add_c, 1e-6)
 
@@ -4739,6 +5249,7 @@ class GasSim:
         mask = mask & ~self.solid
         self.n[:, mask] *= keep
         self.liq[mask] *= keep
+        self.cry[:, mask] *= keep
 
     def component(self, x, y):
         # all cells touching (x, y) with the same kind (so one click changes a whole filter / pump)
@@ -4773,10 +5284,15 @@ class GasSim:
             a = (a + 1) % len(G_SPECIES)
         elif k in (G_CHECK, G_PUMP):
             a = (a + 1) % 4
-        elif k in (G_HEATER, G_COOLER, G_RELIEF):
+        elif k in (G_HEATER, G_RELIEF):
             a = (a + 1) % 5
+        elif k == G_COOLER:
+            a = (a + 1) % len(G_COOL_LEVELS)
         elif k == G_CTRL:
             a = (a + 1) % 5
+        elif k == G_MAGNET:
+            a = (a + 1) % 4
+            self.mag_dirty = True
         self.aux[m] = a
         return self.describe(x, y)
 
@@ -4809,10 +5325,14 @@ class GasSim:
         if k == G_CTRL:
             sc = ', SCRAMMED' if self.scram[x, y] else ''
             return f'control rod, {a * 25}% in{sc} (click to change, link a sensor to scram it)'
+        if k == G_MAGNET:
+            on = self.mag_src is not None and self.mag_src[x, y] != 0
+            how = 'linked to a sensor' if self.link[x, y] >= 0 else 'hold f to fire'
+            return f"magnet, {G_MAG_LEVELS[a & 3][0]}, {'ON' if on else 'off, ' + how} (click to change)"
         if k == G_LINK:
             lk = self.glinks.get((x, y))
             if lk:
-                what = 'sensor reading' if lk['role'] == 'tx' else 'valve / igniter'
+                what = 'sensor reading' if lk['role'] == 'tx' else G_SOLIDS[int(self.kind[lk['tgt']])][0].lower() if lk['tgt'] and self.kind[lk['tgt']] else 'nothing'
                 return f"link {lk['id']} ({what}), {'ON' if lk.get('on') else 'off'}"
             return 'link'
         return ''
@@ -4854,10 +5374,11 @@ class GasSim:
         self.kind[mask] = kind
         self.aux[mask] = G_DEFAULT_AUX.get(kind, 0)
         self.strength[mask] = G_SOLIDS[kind][1]
-        self.link[mask] = link if kind in (G_VALVE, G_IGNITER, G_CTRL) else -1
+        self.link[mask] = link if kind in G_LINKABLE else -1
         self.valve_open[mask] = False
         self.relief_open[mask] = False
         self.liq[mask] = 0
+        self.cry[:, mask] = 0
         self.mol[mask] = 0
         self.phi[mask] = 0
         self.decay[mask] = 0
@@ -4931,6 +5452,7 @@ class GasSim:
             self.update_valves()
 
     def update_valves(self):
+        self.mag_dirty = True
         valve = self.kind == G_VALVE
         on_keys = [x * self.H2 + y for (x, y), sn in self.sensors.items() if sn['on']]
         if G_CTRL in self.has:
@@ -4992,7 +5514,7 @@ class GasSim:
             self.comp_cache[key] = m
         return m
 
-    def probe_tick(self):
+    def probe_tick(self, k=1):
         # net force of the gas pressure on the whole piece of structure the probe sits on (= thrust of an engine)
         p = self.n.sum(0) * self.T / 293
         gas = ~self.solid
@@ -5001,11 +5523,11 @@ class GasSim:
             fx = float(p[:-1][M[1:] & gas[:-1]].sum()) - float(p[1:][M[:-1] & gas[1:]].sum())
             fy = float(p[:, :-1][M[:, 1:] & gas[:, :-1]].sum()) - float(p[:, 1:][M[:, :-1] & gas[:, 1:]].sum())
             pr['f'] = (fx, fy)
-            pr['imp'][0] += fx
-            pr['imp'][1] += fy
+            pr['imp'][0] += fx * k
+            pr['imp'][1] += fy * k
             mag = math.hypot(fx, fy)
             pr['peak'] = max(pr['peak'], mag)
-            if self.age % 2 == 0:
+            if self.age % 2 == 0 or k > 1:
                 pr['hist'].append((fx, fy))
 
     def erase(self, mask):
@@ -5022,6 +5544,7 @@ class GasSim:
         self.valve_open[hit] = False
         self.relief_open[hit] = False
         self.liq[mask] = 0
+        self.cry[:, mask] = 0
         self.mol[mask] = 0
         self.T[hit] = 293      # the hole starts empty and gas rushes in
         self.bodies = [b for b in self.bodies
@@ -5032,16 +5555,45 @@ class GasSim:
             self.erase_mech(mask & ~self.ring)
         self.rebuild()
 
-    def add_body(self, x0, y0, x1, y1):
+    def add_body(self, x0, y0, x1, y1, metal=False):
         x0, x1 = sorted((x0, x1))
         y0, y1 = sorted((y0, y1))
         w, h = x1 - x0 + 1, y1 - y0 + 1
         if self.solid[x0:x1 + 1, y0:y1 + 1].any() or w * h < 1:
             return False
         self.n[:, x0:x1 + 1, y0:y1 + 1] = 0
-        self.bodies.append(dict(x=x0, y=y0, w=w, h=h, vx=0.0, vy=0.0, fx=0.0, fy=0.0))
+        self.bodies.append(dict(x=x0, y=y0, w=w, h=h, vx=0.0, vy=0.0, fx=0.0, fy=0.0, metal=metal))
         self.rebuild()
         return True
+
+    def set_magnets(self, on):
+        self.mag_key = on
+        self.mag_dirty = True
+
+    def update_magnets(self):
+        # which magnets are on, and the field they make together (only redone when something changed)
+        self.mag_dirty = False
+        mg = self.kind == G_MAGNET
+        on_keys = [x * self.H2 + y for (x, y), sn in self.sensors.items() if sn['on']]
+        on = mg & (((self.link < 0) & self.mag_key) | np.isin(self.link, on_keys))
+        for lk in self.glinks.values():
+            if lk['role'] == 'rx' and lk['on'] and lk['tgt'] and self.kind[lk['tgt']] == G_MAGNET:
+                on |= self.comp_mask(lk['tgt'])
+        src = np.where(on, np.array([v for _, v in G_MAG_LEVELS], np.float32)[self.aux & 3], 0)
+        if self.mag_src is not None and (src == self.mag_src).all():
+            return
+        self.mag_src = src
+        if not on.any():
+            self.mag_f = None
+            return
+        W, H = 2 * self.W2, 2 * self.H2
+        if getattr(self, '_mag_k', None) is None:
+            dx = np.fft.fftfreq(W, 1 / W)[:, None]
+            dy = np.fft.fftfreq(H, 1 / H)[None, :]
+            self._mag_k = np.fft.rfft2(G_MAG_A / (1 + (dx * dx + dy * dy) / G_MAG_R ** 2) ** 1.5)
+        pot = np.fft.irfft2(np.fft.rfft2(src, (W, H)) * self._mag_k, (W, H))[:self.W2, :self.H2]
+        lim = lambda f: (G_MAG_FMAX * np.tanh(f / G_MAG_FMAX)).astype(np.float32)
+        self.mag_f = lim(pot[1:] - pot[:-1]), lim(pot[:, 1:] - pot[:, :-1])      # on the cell faces, toward pull magnets
 
     def set_valves(self, on):
         self.manual_valves = on
@@ -5061,6 +5613,20 @@ class GasSim:
             g[:, :-1] |= m[:, 1:]
             m = g
         self.spark_t[m & ~self.solid] = 8
+        self.rf_heat(ign)
+
+    def rf_heat(self, ign):
+        # igniters near plasma pump heat into it from a distance
+        pl = self.n[G_IDX['PLASMA']]
+        if pl.max() < 1e-3:
+            return
+        near = np.zeros(ign.shape, bool)
+        xs, ys = np.nonzero(ign)
+        for x, y in zip(xs[::max(1, len(xs) // 40)].tolist(), ys[::max(1, len(ys) // 40)].tolist()):
+            near |= (self.X - x) ** 2 + (self.Y - y) ** 2 <= G_PL_RF_R ** 2
+        frac = pl / np.maximum(self.n.sum(0), 1e-6)
+        m = near & (frac > 0.3) & ~self.solid
+        self.T[m] = np.minimum(G_PL_MAX, self.T[m] + 8 * G_PL_RF * frac[m])
 
     # moving blocks
     def merge_gas(self, sx, sy, dx, dy):
@@ -5386,9 +5952,10 @@ class GasSim:
         self.pack_slab(lo, hi)
         for arr in (self.T, self.kind, self.strength, self.valve_open, self.relief_open, self.liq, self.phi,
                     self.decay, self.scram, self.aux, self.link, self.spark_t, self.cogmask, self.u, self.v,
-                    self.mol, self.molT):
+                    self.mol, self.molT, self.cryT):
             arr[:] = np.roll(arr, -amt, axis=0)
         self.n[:] = np.roll(self.n, -amt, axis=1)
+        self.cry[:] = np.roll(self.cry, -amt, axis=1)
         e0 = gw - G_SLAB + 1 if d > 0 else 1         # the slab that comes in
         cols = slice(e0, e0 + G_SLAB)
         for c_ in (slice(0, 1), slice(W2 - 1, W2), cols):
@@ -5403,7 +5970,10 @@ class GasSim:
             for arr in (self.liq, self.phi, self.decay, self.spark_t, self.u, self.v, self.mol):
                 arr[c_] = 0
             self.T[c_] = 293
+            self.cry[:, c_] = 0
             self.n[:, c_] = 0 if self.void else self.amb_field
+        if self.tunnel:
+            self.u[cols] = self.fan_v
         self.wx += amt
         # everything that lives in the window moves with it
         for b in self.bodies:
@@ -5884,10 +6454,12 @@ class GasSim:
             ax, sh_ = 1, dy
         sl = (slice(ex0, ex1 + 1), slice(ey0, ey1 + 1))
         for arr in (self.T, self.kind, self.strength, self.valve_open, self.relief_open, self.liq, self.phi,
-                    self.decay, self.scram, self.aux, self.link, self.spark_t, self.cogmask, self.mol, self.molT):
+                    self.decay, self.scram, self.aux, self.link, self.spark_t, self.cogmask, self.mol, self.molT, self.cryT):
             arr[sl] = np.roll(arr[sl], sh_, axis=ax)
         ns = (slice(None),) + sl
         self.n[ns] = np.roll(self.n[ns], sh_, axis=ax + 1)
+        if self.cry_on:
+            self.cry[ns] = np.roll(self.cry[ns], sh_, axis=ax + 1)
         su = (slice(ex0, ex1), slice(ey0, ey1 + 1))
         sv = (slice(ex0, ex1 + 1), slice(ey0, ey1))
         self.u[su] = np.roll(self.u[su], sh_, axis=ax)
@@ -5941,6 +6513,16 @@ class GasSim:
             fxp = float((inner * (pe[:-2, 1:-1] * gas[:-2, 1:-1] - pe[2:, 1:-1] * gas[2:, 1:-1])).sum())
             fyp = float((inner * (pe[1:-1, :-2] * gas[1:-1, :-2] - pe[1:-1, 2:] * gas[1:-1, 2:])).sum())
             m = self.frame_mass(f)
+            if self.gravity:
+                # sealed gas lighter than the air outside lifts the box
+                if self.age % 8 == 0 or 'lift' not in f:
+                    out = self.outside()
+                    ins = (slice(x0, x0 + w), slice(y0, y0 + h))
+                    seal = ~self.solid[ins] & ~out[ins]
+                    rho = self.weigh(self.n[:, x0:x0 + w, y0:y0 + h], self.Mv) / 29
+                    air = 0.0 if self.void else self.atm * float(self.Mv @ self.amb) / 29
+                    f['lift'] = G_LIFT * float((air - rho)[seal].sum())
+                f['vy'] -= f['lift'] / m
             vx_old = f['vx']
             f['vx'] = (f['vx'] + fxp * G_PUSH / m) * G_FRAME_DAMP
             f['vy'] = (f['vy'] + fyp * G_PUSH / m + (G_BODY_G if self.gravity else 0)) * G_FRAME_DAMP
@@ -6197,6 +6779,12 @@ class GasSim:
             fy = side(slice(x, x + w), y - 1) - side(slice(x, x + w), y + h)
             b['vx'] = (b['vx'] + fx * G_PUSH / mass) * 0.998
             b['vy'] = (b['vy'] + fy * G_PUSH / mass + (G_BODY_G if self.gravity else 0)) * 0.998
+            if self.mag_f is not None and b.get('metal'):
+                ax = G_MAG_BLOCK * float(self.mag_f[0][x - 1:x + w, y:y + h].mean())
+                ay = G_MAG_BLOCK * float(self.mag_f[1][x:x + w, y - 1:y + h].mean())
+                q = min(1.0, G_MAG_BMAX / (math.hypot(ax, ay) + 1e-9))
+                b['vx'] += ax * q
+                b['vy'] += ay * q
             b['vx'] = max(-0.9, min(0.9, b['vx']))
             b['vy'] = max(-0.9, min(0.9, b['vy']))
         if any(sh.get('teeth') for sh in self.shafts):
@@ -6269,6 +6857,9 @@ class GasSim:
         broken &= ~self.ring
         if broken.any():
             xs, ys = np.nonzero(broken)
+            self.burst_e += float(load[broken[box]].sum())
+            self.burst_x = float(xs.mean())
+            self.shards += int((self.kind[broken] == G_GLASS).sum())
             for x, y in zip(xs.tolist(), ys.tolist()):
                 if len(self.debris) < 600:
                     col = G_SOLIDS[int(self.kind[x, y])][2]
@@ -6332,7 +6923,9 @@ class GasSim:
         # exchanger walls / fuel / rods pass heat between whatever touches them, but no gas
         S = n.shape[0]
         ex = self.thermal()
-        Cg = (self.cvv @ n.reshape(S, -1)).reshape(T.shape) + G_LIQ_C * self.liq
+        Cg = self.heat_cap(n) + G_LIQ_C * self.liq
+        if self.cry_on:
+            Cg = Cg + self.cryo_mix(n, T)
         Cc = np.where(ex, G_THERM_C[self.kind], Cg)
         part = ~self.solid | ex
         E = Cc * T
@@ -6401,7 +6994,7 @@ class GasSim:
             mT[x0:x1, y0:y1] = np.where(L > 1e-4, E / np.maximum(L, 1e-4), 293)
         m = mol > 1e-4
         S = n.shape[0]
-        Cg = (self.cvv @ n.reshape(S, -1)).reshape(T.shape) + G_LIQ_C * self.liq
+        Cg = self.heat_cap(n) + G_LIQ_C * self.liq
         Cm = G_MOL_C * mol
         mT[m] += self.mol_pw * 6.0 / G_MOL_C
         q = np.where(m, G_MOL_K * (mT - T) * Cg * Cm / (Cg + Cm + 1e-9), 0)
@@ -6552,6 +7145,18 @@ class GasSim:
                     for fy in (y - 1, y):
                         v[x, fy] += G_TURB_COUPLE * (dy * vt - v[x, fy])
 
+    def mist_now(self, k):
+        # same as mist, from the flow the gpu came back with
+        up, un, vp, vn = np.maximum(self.u, 0), np.minimum(self.u, 0), np.maximum(self.v, 0), np.minimum(self.v, 0)
+        o = np.zeros_like(self.T)
+        o[:-1] += up
+        o[1:] -= un
+        o[:, :-1] += vp
+        o[:, 1:] -= vn
+        q = np.minimum(1.0, 0.95 / (o + 1e-9))
+        for _ in range(k):
+            self.mist(up, un, vp, vn, q)
+
     def mist(self, up, un, vp, vn, s):
         # thin liquid (spray, fog) rides along with the gas, thick pools stay put
         liq = self.liq
@@ -6564,7 +7169,128 @@ class GasSim:
         liq[:, 1:] += fy
         np.clip(liq, 0, G_LIQ_CAP, out=liq)
 
-    def liquid_step(self, n, T):
+    def cryo_mix(self, n, T):
+        # liquid and the gas in the same cell share their heat. returns the heat capacity of the liquid
+        C = self.weigh(self.cry, self.cry_c)
+        m = C > 1e-6
+        cg = self.cvv @ n[:, m]
+        T[m] = (cg * T[m] + C[m] * self.cryT[m]) / (cg + C[m])
+        self.cryT[m] = T[m]
+        return C
+
+    def has_heavy(self, n):
+        # gases that can turn liquid at room temperature when squeezed
+        return any(i in self.active and n[i].max() > 1 for i in G_CRYO_IX if G_CRYO[G_SPECIES[i]][1] > 293)
+
+    def cryo_step(self, n, T, k=1):
+        # gases turn liquid below the boiling point for their pressure (clausius-clapeyron) and take a lot of heat to boil again
+        cry = self.cry
+        free = ~self.solid & ~self.ring if self.cry_on or T.min() < 280 or self.has_heavy(n) else None
+        if free is None:
+            return
+        if self.cry_on:
+            self.cry_on = bool(cry.any())
+        if self.cry_on:
+            cry[:, ~free] = 0
+            Cl = self.cryo_mix(n, T)
+        else:
+            Cl = 0.0
+        np.maximum(T, G_TMIN, out=T)
+        Tlo = float(T.min())
+        rate = 1 - (1 - G_PHASE) ** k
+        C = Lt = None
+        for g, (tb, tc, lat) in G_CRYO.items():
+            i = G_IDX[g]
+            if i not in self.active and not (self.cry_on and cry[i].any()):
+                continue
+            has = self.cry_on and bool(cry[i].any())
+            if not has and (Tlo > tc or n[i].max() < math.exp(min(60, lat * (1 / tb - 1 / Tlo))) * 293 / Tlo):
+                continue
+            if C is None:
+                C = self.heat_cap(n) + G_LIQ_C * self.liq + Cl
+                Lt = cry.sum(0)
+            # what the cell can hold as vapor. nothing condenses above the critical temperature
+            sat = np.where(T < tc, np.exp(np.minimum(lat * (1 / tb - 1 / T), 60)) * 293 / T, 1e9) * (1 - 0.5 * np.minimum(Lt / G_CRYO_CAP, 1))
+            ez = rate / (1 + lat * lat * np.minimum(sat, 1e3) / (T * T * np.maximum(C, 1e-5)))      # condensing warms, boiling cools
+            cond = np.where(free & (n[i] > 0.02) & (n[i] > (1.0 if has else 1.1) * sat), (n[i] - sat) * ez, 0)
+            cond = np.minimum(cond, np.maximum(G_CRYO_CAP - Lt, 0))
+            evap = np.where(free & (cry[i] > 0), np.minimum(cry[i], np.maximum(sat - n[i], 0) * ez), 0)
+            evap = np.minimum(evap, 0.4 * C * np.maximum(T - G_TMIN, 0) / lat)
+            d = cond - evap
+            if not d.any():
+                continue
+            n[i] -= d
+            cry[i] += d
+            Lt += d
+            E = C * T + d * lat
+            C += d * (self.cry_c[i] - self.cvv[i])
+            m = (d != 0) & (C > 1e-5)
+            T[m] = np.maximum(E[m] / C[m], G_TMIN)
+            self.cryT[m] = T[m]
+            self.active.add(i)
+            self.cry_on = True
+        if not self.cry_on:
+            return
+        cry[cry < 1e-3] = 0
+        if self.gravity:
+            self.cryo_pour(n, T, free, k)
+
+    def cryo_pour(self, n, T, free, k):
+        # same falling / spreading as water, but every gas (and the cold) moves along with its share
+        Lt = self.cry.sum(0)
+        xs, ys = np.flatnonzero(Lt.any(1)), np.flatnonzero(Lt.any(0))
+        if not len(xs):
+            return
+        r_ = G_LIQ_ITERS * k + 1
+        x0, x1 = max(0, xs[0] - r_), min(Lt.shape[0], xs[-1] + r_ + 1)
+        y0, y1 = max(0, ys[0] - 1), min(Lt.shape[1], ys[-1] + r_ + 1)
+        sp = [i for i in G_CRYO_IX if self.cry[i].any()]
+        L, F = Lt[x0:x1, y0:y1], free[x0:x1, y0:y1]
+        A = self.cry[sp, x0:x1, y0:y1]
+        Q = np.concatenate([A, ((self.cry_c[sp] @ A.reshape(len(sp), -1)).reshape(L.shape) * self.cryT[x0:x1, y0:y1])[None]])
+        p = n[:, x0:x1, y0:y1].sum(0) * T[x0:x1, y0:y1] / 293
+        ice = (self.cry[G_IDX['CO2'], x0:x1, y0:y1] > 0.5 * L) & (p < G_CRYO_TRIPLE)
+        cap = G_CRYO_CAP
+
+        def pour(a, b, amt):
+            f = amt / np.maximum(L[a], 1e-9)
+            d = Q[(slice(None),) + a] * f
+            Q[(slice(None),) + a] -= d
+            Q[(slice(None),) + b] += d
+            L[a] -= amt
+            L[b] += amt
+        al, up, dn, lf, rt = slice(None), slice(None, -1), slice(1, None), slice(None, -1), slice(1, None)
+        for it in range(G_LIQ_ITERS * k):
+            pour((al, up), (al, dn), np.minimum(L[al, up], np.maximum(cap - L[al, dn], 0)) * (F[al, up] & F[al, dn]))
+            full = ~F[al, dn] | (L[al, dn] >= cap - 0.5)
+            for sa, sb in (((lf, rt), (rt, lf)) if it % 2 == 0 else ((rt, lf), (lf, rt))):
+                ok = F[sa, up] & F[sb, dn] & full[sa]
+                pour((sa, up), (sb, dn), np.minimum(L[sa, up], np.maximum(cap - L[sb, dn], 0)) * 0.5 * ok)
+            sup = np.ones(L.shape, bool)
+            sup[al, up] = ~F[al, dn] | (L[al, dn] >= cap - 0.5)
+            df = L[lf] - L[rt]
+            ok = F[lf] & F[rt] & ~ice[lf] & ~ice[rt]
+            a2 = np.where(ok & (df > 0) & sup[lf], 0.5 * df, 0)
+            b2 = np.where(ok & (df < 0) & sup[rt], -0.5 * df, 0)
+            pour((lf, al), (rt, al), a2)
+            pour((rt, al), (lf, al), b2)
+        np.maximum(Q, 0, out=Q)
+        self.cry[sp, x0:x1, y0:y1] = Q[:-1]
+        c = (self.cry_c[sp] @ Q[:-1].reshape(len(sp), -1)).reshape(L.shape)
+        m = c > 1e-6
+        self.cryT[x0:x1, y0:y1][m] = Q[-1][m] / c[m]
+
+    def add_cryo(self, mask, gas, amount):
+        i = G_IDX[gas]
+        mask = mask & ~self.solid & ~self.ring
+        add = np.minimum(amount, np.maximum(G_CRYO_CAP - self.cry.sum(0)[mask], 0))
+        c = self.cry_c @ self.cry[:, mask]
+        self.cryT[mask] = (c * self.cryT[mask] + add * self.cry_c[i] * G_CRYO[gas][0]) / np.maximum(c + add * self.cry_c[i], 1e-6)
+        self.cry[i][mask] += add
+        self.cry_on = True
+        self.active.add(i)
+
+    def liquid_step(self, n, T, k=1):
         liq = self.liq
         h = G_IDX['H2O']
         free = ~self.solid
@@ -6572,22 +7298,23 @@ class GasSim:
         liq[self.ring] = 0
         if not liq.any() and n[h].max() < 1e-4:
             return
-        S = n.shape[0]
+        self.active.add(h)
         Tc = np.maximum(T, 1.0)
         nsat = np.exp(G_LAT * (1 / 373.0 - 1 / Tc)) * 293 / Tc          # steam the cell can hold at this temperature
         nh = n[h]
-        C = (self.cvv @ n.reshape(S, -1)).reshape(T.shape) + G_LIQ_C * liq
+        rate = 1 - (1 - G_PHASE) ** k
+        C = self.heat_cap(n) + G_LIQ_C * liq
         E = C * T
-        cond = np.where(free, np.maximum(nh - nsat, 0) * G_PHASE, 0)
+        cond = np.where(free, np.maximum(nh - nsat, 0) * rate, 0)
         cond = np.minimum(cond, G_LIQ_CAP - liq).clip(0)
-        evap = np.where(free & (liq > 0), np.minimum(liq, np.maximum(nsat - nh, 0) * G_PHASE), 0)
+        evap = np.where(free & (liq > 0), np.minimum(liq, np.maximum(nsat - nh, 0) * rate), 0)
         evap = np.minimum(evap, 0.5 * E / G_LAT)          # boiling can't cool the gas below half its heat
         d = cond - evap
         if d.any():
             n[h] -= d
             liq += d
             E += d * G_LAT
-            C2 = (self.cvv @ n.reshape(S, -1)).reshape(T.shape) + G_LIQ_C * liq
+            C2 = self.heat_cap(n) + G_LIQ_C * liq
             m = (d != 0) & (C2 > 1e-5)
             T[m] = E[m] / C2[m]
             self.active.add(h)
@@ -6597,15 +7324,16 @@ class GasSim:
             # only the part of the grid that has water in it is touched
             xs = np.flatnonzero(liq.any(1))
             ys = np.flatnonzero(liq.any(0))
-            x0, x1 = max(0, xs[0] - 2), min(liq.shape[0], xs[-1] + 3)
-            y0, y1 = max(0, ys[0] - 2), min(liq.shape[1], ys[-1] + 3)
+            rch = 1 + k * (G_LIQ_ITERS if k > 1 else 1)
+            x0, x1 = max(0, xs[0] - rch), min(liq.shape[0], xs[-1] + rch + 1)
+            y0, y1 = max(0, ys[0] - rch), min(liq.shape[1], ys[-1] + rch + 1)
             L = liq[x0:x1, y0:y1]
             F = free[x0:x1, y0:y1]
             ff = F[:, :-1] & F[:, 1:]
             fx = F[:-1] & F[1:]
             fd1 = F[:-1, :-1] & F[1:, 1:]       # down-right
             fd2 = F[1:, :-1] & F[:-1, 1:]       # down-left
-            for it in range(G_LIQ_ITERS):
+            for it in range(G_LIQ_ITERS * k):
                 amt = np.minimum(L[:, :-1], np.maximum(G_LIQ_CAP - L[:, 1:], 0)) * ff
                 L[:, :-1] -= amt
                 L[:, 1:] += amt
@@ -6627,6 +7355,34 @@ class GasSim:
                 L[1:] += fl
         np.clip(liq, 0, G_LIQ_CAP, out=liq)
         liq[liq < 1e-4] = 0
+
+    def fan(self, u, p):
+        # wind tunnel: the left edge blows, the right edge only lets gas out
+        w = self.fan_v
+        lo = self.atm * (1.3 + self.mach ** 2)
+        f = np.clip((2 * lo - p[1]) / lo, 0, 1)         # stalls when something in there pushes back hard
+        u[0] = f * w + (1 - f) * np.minimum(u[0], 0)
+        u[-1] = np.maximum(u[-1], 0)
+        u[u > 0.3 * w] += (1 - G_DAMP) * w              # friction is against the wind, not against standing air
+
+    def plasma_push(self, u, v, p, rho):
+        # field on the plasma share of the gas. scaled by its pressure, so a good bottle holds it at any temperature
+        fx, fy = self.mag_f
+        q = self.n[G_IDX['PLASMA']] * self.T / 293
+        for vel, f, a, b in ((u, fx, (slice(None, -1),), (slice(1, None),)),
+                             (v, fy, (slice(None), slice(None, -1)), (slice(None), slice(1, None)))):
+            k = np.minimum(G_K / (0.5 * (rho[a] + rho[b])), 0.25 / (np.maximum(p[a], p[b]) + 1e-3))
+            vel += k * 0.5 * (q[a] + q[b]) * f
+
+    def extra_push(self, u, v, p, rho, sol):
+        if self.tunnel:
+            self.fan(u, p)
+        if self.mag_f is not None and G_IDX['PLASMA'] in self.active:
+            self.plasma_push(u, v, p, rho)
+        elif not self.tunnel:
+            return
+        u *= ~sol[:-1] & ~sol[1:]
+        v *= ~sol[:, :-1] & ~sol[:, 1:]
 
     def flow_devices(self, u, v, p=None):
         # one-way valves only let flow go their way, pumps push it
@@ -6693,7 +7449,7 @@ class GasSim:
         if G_HEATER in self.has or G_COOLER in self.has:
             src = (self.kind == G_HEATER) | (self.kind == G_COOLER)
             tv = np.where(self.kind == G_HEATER, np.array(G_HEAT_LEVELS, np.float32)[np.clip(self.aux, 0, 4)],
-                          np.array(G_COOL_LEVELS, np.float32)[np.clip(self.aux, 0, 4)])
+                          np.array(G_COOL_LEVELS, np.float32)[np.clip(self.aux, 0, 6)])
             acc = np.zeros(T.shape, np.float32)
             cnt = np.zeros(T.shape, np.float32)
             for dx, dy in G_DIRS:
@@ -6711,6 +7467,8 @@ class GasSim:
                 adj &= ~sol
                 add = adj & (p < 4)
                 n[sp][add] += G_RATE
+                if sp == G_IDX['PLASMA']:
+                    T[add] = np.maximum(T[add], G_PL_T)
                 self.active.add(sp)
         if G_VENT in self.has:
             src = self.kind == G_VENT
@@ -6722,7 +7480,7 @@ class GasSim:
 
     def active_spans(self, n, T, sol, idx):
         # which column ranges actually have something going on (None = just simulate everything)
-        if not self.open or self.void or G_TURB in self.has or not G_CROP:
+        if not self.open or self.void or self.tunnel or self.mag_f is not None or self.cry_on or self.gpu or G_TURB in self.has or not G_CROP:
             return None
         W2 = self.W2
         if HAVE_NUMBA and G_NUMBA and NB_READY.is_set():
@@ -6797,6 +7555,7 @@ class GasSim:
                 self.flow_devices(u, v, b['p'])
                 u *= ~sol[:-1] & ~sol[1:]
                 v *= ~sol[:, :-1] & ~sol[:, 1:]
+            self.extra_push(u, v, b['p'], b['rho'], sol)
             if G_TURB in self.has and _sub == 0:
                 self.turbines(u, v, b['p'])
             exm = self.thermal() if self.has & set(G_THERM) else None
@@ -6811,6 +7570,15 @@ class GasSim:
                 T[exm] = exT
 
     def flow_core(self, full, T, sol, idx):
+        if self.gpu and self.flow_on_gpu():
+            exm = self.thermal() if self.has & set(G_THERM) else None
+            exT = T[exm].copy() if exm is not None else None
+            self.gpu.run(self, idx, 1, False)
+            if exm is not None:
+                T[exm] = exT
+            if self.liq.any():
+                self.mist_now(1)
+            return
         if HAVE_NUMBA and G_NUMBA and NB_READY.is_set():
             return self.flow_core_nb(full, T, sol, idx)
         n = full
@@ -6868,6 +7636,7 @@ class GasSim:
                 self.flow_devices(u, v, p)
                 u *= ox         # a pump or valve pushing at a wall must not push gas into it
                 v *= oy
+            self.extra_push(u, v, p, rho, sol)
             if G_TURB in self.has and _sub == 0:
                 self.turbines(u, v, p)
             np.clip(u, -G_UMAX, G_UMAX, out=u)
@@ -6928,19 +7697,69 @@ class GasSim:
                 T[exm] = exT
             full[idx] = n
 
+    def flow_on_gpu(self):
+        return not (G_TURB in self.has or self.mag_f is not None or self.cry_on or G_IDX['PLASMA'] in self.active)
+
+    def can_batch(self):
+        # nothing in the scene needs a look after every single step
+        return self.flow_on_gpu() and not (self.bodies or self.shafts or self.frames or self.rbs or self.sensors or self.mol.any()
+                                           or self.has & {G_RELIEF, G_FILTER, G_MAGNET, *G_THERM} or self.cogmask.any())
+
+    def step_batch(self, k):
+        # k steps in one go on the gpu, then the slower stuff (cracking walls, water, probes) once
+        n, T, sol = self.n, self.T, self.solid
+        self.ring_walls(sol)
+        n[:, sol] = 0
+        if self.glinks:
+            self.links_tick()
+            sol = self.solid
+        a0, self.age = self.age, self.age + k
+        if self.age // 120 != a0 // 120:
+            live = n.reshape(n.shape[0], -1).max(1) > 1e-7
+            self.active = set(np.nonzero(live)[0].tolist()) | ({0, 1} if self.open else set())
+        if G_SOURCE in self.has:
+            self.active |= set(self.aux[self.kind == G_SOURCE].tolist())
+        for f, (_, prods, _, _) in G_FUELS.items():
+            if G_IDX[f] in self.active:
+                self.active |= {G_IDX[q] for q in prods}
+        self.last_spans = None
+        self.gpu.run(self, np.array(sorted(self.active) or [0]), k)
+        self.spark_t[:] = np.maximum(self.spark_t - k, 0)
+        if self.probes:
+            self.probe_tick(k)
+        if (T > G_PL_ION).any() and n[G_IDX['H2']].max() > 1e-3:
+            self.plasma_step(n, T)
+        if self.liq.any():
+            self.mist_now(k)
+        self.liquid_step(n, T, k)
+        self.cryo_step(n, T, k)
+        n[:, sol] = 0
+        if self.strength.any():
+            self.check_breaks(n.sum(0) * T / 293)
+
     def step(self):
         n, T, sol = self.n, self.T, self.solid
         ring = self.ring
-        if self.open:
-            sol[ring] = False
-            if self.void:
-                n[:, ring] = 0
-            else:
-                n[:, ring] = self.amb_ring
+        self.ring_walls(sol)
+        if self.tunnel:
+            self.spin_fan()
+            n[:, ring] = self.amb_ring
+            T[ring] = 293
+            # right edge: whatever arrives just keeps going, at the outside pressure unless it leaves supersonic
+            q = n[:, -2].sum(0) * T[-2] / 293
+            ok = (q > 1e-6) & ~sol[-2]
+            sub = ok & (self.u[-2] < self.snd_speed())
+            n[:, -1, ok] = n[:, -2, ok]
+            n[:, -1, sub] *= self.atm / q[sub]
+            T[-1, ok] = T[-2, ok]
+            n[:, sol] = 0
+        elif self.open:
+            n[:, ring] = 0 if self.void else self.amb_ring
             T[ring] = 293
         else:
-            sol[ring] = True
             n[:, ring] = 0
+        if self.mag_dirty and (G_MAGNET in self.has or self.mag_f is not None):
+            self.update_magnets()
         self.age += 1
         # blocks and cracking walls work on the whole grid before the gas moves
         if self.bodies or self.shafts or self.frames or self.rbs or self.cogmask.any() or self.sensors or G_RELIEF in self.has \
@@ -6989,6 +7808,9 @@ class GasSim:
             self.mol_step(n, T)
         if self.has & set(G_THERM):
             self.exchange(n, T)
+            if self.cry_on:
+                m = self.cry.sum(0) > 0
+                self.cryT[m] = T[m]
         if self.probes:
             self.probe_tick()
         # sparks from igniters
@@ -7009,25 +7831,23 @@ class GasSim:
                     continue
                 k = np.minimum(G_BURN, G_BURN_A[f] * np.exp(-ta / np.maximum(Te, 1)))
                 b = np.where(m, k * np.minimum(n[fi], n[o2] / nu), 0)
-                e = (self.cvv @ n.reshape(S, -1)).reshape(T.shape) * T + b * dh * G_EFF
+                self.burn_e += float(b.sum()) * dh * G_EFF
+                e = self.heat_cap(n) * T + b * dh * G_EFF
                 n[fi] -= b
                 n[o2] -= nu * b
                 for pr, kk in prods.items():
                     n[G_IDX[pr]] += kk * b
                     self.active.add(G_IDX[pr])
-                C = (self.cvv @ n.reshape(S, -1)).reshape(T.shape)
+                C = self.heat_cap(n)
                 T[:] = np.where(C > 1e-5, e / np.maximum(C, 1e-5), 293)
+        if G_IDX['PLASMA'] in self.active or ((T > G_PL_ION).any() and n[G_IDX['H2']].max() > 1e-3):
+            self.plasma_step(n, T)
         self.liquid_step(n, T)
+        self.cryo_step(n, T)
         T += (293 - T) * G_COOL
-        if self.near_wall is None:
-            w = np.zeros_like(sol)
-            w[1:] |= sol[:-1]
-            w[:-1] |= sol[1:]
-            w[:, 1:] |= sol[:, :-1]
-            w[:, :-1] |= sol[:, 1:]
-            self.near_wall = w & ~sol
+        self.walls_near()
         T[self.near_wall] += (293 - T[self.near_wall]) * G_WALLCOOL
-        np.clip(T, 20, 5000, out=T)
+        np.clip(T, G_TMIN, np.where(n[G_IDX['PLASMA']] > 1e-3, G_PL_MAX, 5000) if G_IDX['PLASMA'] in self.active else 5000, out=T)
         n[:, sol] = 0
         if self.has & set(G_THERM):
             keep = sol & self.thermal()
@@ -7036,6 +7856,35 @@ class GasSim:
             T[keep] = exT2
         else:
             T[sol] = 293
+
+    def plasma_step(self, n, T):
+        # hot hydrogen <-> plasma, and plasma fusing to helium once it is hot and dense enough
+        self.active |= {G_IDX['PLASMA'], G_IDX['H2'], G_IDX['He']}
+        pl, h2, o2 = n[G_IDX['PLASMA']], n[G_IDX['H2']], n[G_IDX['O2']]
+        C = np.maximum(self.heat_cap(n), 1e-5)
+        E = C * T
+        up = np.where((T > G_PL_ION) & (o2 < 0.05 * h2), np.minimum(0.1 * h2, C * (T - G_PL_ION) / (2 * G_PL_LAT)), 0)
+        dn = np.where(T < G_PL_REC, 0.05 * pl, 0)
+        d = up - dn
+        E -= d * G_PL_LAT
+        pl += d
+        h2 -= d
+        F = G_FUS
+        hot = (T > 6000) & (pl > 1e-3)
+        if hot.any():
+            b = np.where(hot, np.minimum(F['K'] * pl * pl * np.minimum(np.exp(6 - 6 * F['TA'] / np.maximum(T, 1)), 2), 0.2 * pl), 0)
+            pl -= 2 * b
+            n[G_IDX['He']] += b
+            e = b * F['HEAT']
+            E += e
+            self.fus_e += float(e.sum())
+        C = self.heat_cap(n)
+        T[:] = np.where(C > 1e-5, E / np.maximum(C, 1e-5), T)
+        fr = pl / np.maximum(n.sum(0), 1e-6)
+        loss = G_PL_RAD * fr
+        if self.near_wall is not None:
+            loss = loss + G_PL_QUENCH * fr * self.near_wall
+        T += (293 - T) * loss
 
     def render(self, view=0):
         # pressure: dark = thin, normal = gas color, high = red. hot = flame glow
@@ -7052,9 +7901,22 @@ class GasSim:
         hot = np.clip((T - 1500) / 1500, 0, 1)[..., None]
         flame = np.array([255, 120, 20], np.float32) * (1 - hot) + np.array([255, 235, 170], np.float32) * hot
         col = col * (1 - heat) + flame * heat
+        if G_IDX['PLASMA'] in self.active:
+            pf = np.clip(frac[G_IDX['PLASMA']] * 1.5, 0, 1)[..., None]
+            th = np.clip((T - 3000) / 12000, 0, 1)[..., None]
+            glow = np.array([150, 40, 235], np.float32) * (1 - th) + np.array([255, 215, 255], np.float32) * th
+            col = col * (1 - pf) + glow * (0.35 + 0.65 * np.clip(p / 8, 0, 1) ** 0.5)[..., None] * pf
         col[ntot < 1e-3] = (6, 8, 16)
         wl = np.clip(self.liq[1:-1, 1:-1] / 1.5, 0, 0.9)[..., None]
         col = col * (1 - wl) + np.array([45, 115, 225], np.float32) * wl
+        if self.cry_on:
+            cr = self.cry[:, 1:-1, 1:-1]
+            lt = cr.sum(0)
+            fog = np.clip((230 - T) / 200, 0, 0.45)[..., None] * (ntot > 0.3)[..., None]
+            col = col * (1 - fog) + np.array([205, 220, 240], np.float32) * fog
+            cc = np.tensordot(cr / np.maximum(lt, 1e-6), G_LIQ_COL, axes=(0, 0))
+            wl = np.clip(lt / 6, 0, 0.92)[..., None]
+            col = col * (1 - wl) + cc * wl
         if self.mol.any():
             ml = np.clip(self.mol[1:-1, 1:-1] * 1.5, 0, 1)[..., None]
             gl = np.clip((self.molT[1:-1, 1:-1] - 900) / 1800, 0, 1)[..., None]
@@ -7081,8 +7943,13 @@ class GasSim:
             for kd, base in ((G_HEATER, (255, 70, 20)), (G_COOLER, (30, 140, 255))):
                 m = kind == kd
                 if m.any():
-                    col[m] = np.array(base, np.float32) * (0.45 + 0.14 * np.clip(aux[m], 0, 4))[:, None]
+                    col[m] = np.array(base, np.float32) * (0.45 + (0.14 if kd == G_HEATER else 0.09) * np.clip(aux[m], 0, 6))[:, None]
         col[self.valve_open[1:-1, 1:-1]] = G_VALVE_OPEN
+        if G_MAGNET in self.has:
+            m = kind == G_MAGNET
+            c = np.where((aux[m] & 2)[:, None] > 0, np.array([70, 110, 220], np.float32), np.array([205, 60, 70], np.float32))
+            on = self.mag_src[1:-1, 1:-1][m] != 0 if self.mag_src is not None else np.zeros(len(c), bool)
+            col[m] = np.where(on[:, None], np.minimum(255, c * 1.25 + 45), c * 0.6)
         col[self.relief_open[1:-1, 1:-1]] = (240, 170, 210)
         if self.has & set(G_THERM):
             m = kind == G_EXCH
@@ -7117,9 +7984,9 @@ class GasSim:
             col[x - 1, y - 1] = tuple(min(255, v + 90) for v in c) if sn['on'] else c
         for b in self.bodies:
             x, y, w, h = b['x'] - 1, b['y'] - 1, b['w'], b['h']
-            col[x:x + w, y:y + h] = G_BLOCK_EDGE
+            col[x:x + w, y:y + h] = G_METAL_EDGE if b.get('metal') else G_BLOCK_EDGE
             if w > 2 and h > 2:
-                col[x + 1:x + w - 1, y + 1:y + h - 1] = G_BLOCK_COLOR
+                col[x + 1:x + w - 1, y + 1:y + h - 1] = G_METAL_COLOR if b.get('metal') else G_BLOCK_COLOR
         if view:
             gm = ~self.solid[1:-1, 1:-1] & (kind == 0) & ~self.cogmask[1:-1, 1:-1]
             if view == 1:
@@ -7167,18 +8034,28 @@ class GasSim:
         if self.cogmask[x, y]:
             return 'cog'
         if self.solid[x, y]:
-            return 'block'
+            return 'metal block' if any(b.get('metal') and b['x'] <= x < b['x'] + b['w'] and b['y'] <= y < b['y'] + b['h']
+                                        for b in self.bodies) else 'block'
         n = self.n[:, x, y]
         tot = float(n.sum())
         wtxt = f'water {float(self.liq[x, y]):.1f}  ' if self.liq[x, y] > 0.05 else ''
+        if self.cry_on and self.cry[:, x, y].sum() > 0.2:
+            for i in np.argsort(-self.cry[:, x, y])[:2].tolist():
+                q = float(self.cry[i, x, y])
+                if q > 0.2:
+                    wtxt += ('dry ice' if G_SPECIES[i] == 'CO2' and tot * float(self.T[x, y]) / 293 < G_CRYO_TRIPLE
+                             else 'liquid ' + G_NICE[G_SPECIES[i]]) + f' {q:.0f}  '
         if self.mol[x, y] > 0.05:
             wtxt += f'molten fuel {float(self.molT[x, y]) - 273:.0f}C  '
         if tot < 1e-3:
-            return wtxt + 'vacuum'
+            return wtxt + (f'{float(self.cryT[x, y]) - 273:.0f}C  ' if wtxt and self.cry_on else '') + 'vacuum'
         p = tot * float(self.T[x, y]) / 293
         parts = sorted(((float(a) / tot, G_NICE[s]) for s, a in zip(G_SPECIES, n)), reverse=True)
         mix = ' '.join(f'{name} {f * 100:.0f}%' for f, name in parts[:3] if f > 0.03)
-        return wtxt + f'{p:.2f} atm  {float(self.T[x, y]) - 273:.0f}C  {mix}'
+        T = float(self.T[x, y])
+        if float(n[G_IDX['PLASMA']]) > 0.3 * tot:
+            return wtxt + f'{p:.2f} atm  {T / 100:.0f} million C  {mix}'
+        return wtxt + (f'{p:.2f}' if p >= 0.1 else f'{p:.4f}') + f' atm  {T - 273:.0f}C  {mix}'
 
     def save(self, path):
         tmp = path + '.tmp'
@@ -7189,8 +8066,11 @@ class GasSim:
                              for (x, y), v in self.sensors.items()], np.int32).reshape(-1, 5)
             np.savez_compressed(f, n=self.n, T=self.T, kind=self.kind, strength=self.strength,
                                 made_by=np.array(AUTHOR), bodies=bodies, open=np.array(self.open), void=np.array(self.void),
+                                tunnel=np.array(self.tunnel), atm=np.array(self.atm), mach=np.array(self.mach),
+                                metal=np.array([bool(b.get('metal')) for b in self.bodies], bool),
                                 probes=np.array(list(self.probes), np.int32).reshape(-1, 2), gravity=np.array(self.gravity),
                                 sensors=sens, link=self.link, aux=self.aux, liq=self.liq, phi=self.phi, decay=self.decay, mol=self.mol, molT=self.molT,
+                                cry=self.cry[G_CRYO_IX if self.cry_on else []], cryT=self.cryT,
                                 shafts=np.array([[q['x'], q['y'], q['R'], q['th'], q['om'], q.get('teeth', 0), q.get('tl', 0),
                                                   int(bool(q.get('wheel')))]
                                                  for q in self.shafts], np.float64).reshape(-1, 8),
@@ -7228,7 +8108,7 @@ class GasSim:
                 self.kind[:] = d['kind']
                 self.strength[:] = d['strength']
                 self.strength[np.isin(self.kind, G_TOUGH)] = 0
-            else:       # first gas lab version: plain walls + igniters
+            else:       # first version: plain walls + igniters
                 self.kind[:] = np.where(d['solid'], G_WALL, 0)
                 self.kind[d['ign']] = G_IGNITER
                 self.strength[:] = np.array([0] + [s[1] for s in G_SOLIDS[1:]], np.float32)[self.kind]
@@ -7237,6 +8117,9 @@ class GasSim:
                 for x, y, w, h, vx, vy in d['bodies'].tolist():
                     self.bodies.append(dict(x=int(x), y=int(y), w=int(w), h=int(h), vx=vx, vy=vy,
                                             fx=0.0, fy=0.0))
+            if 'metal' in d:
+                for b, mt in zip(self.bodies, d['metal'].tolist()):
+                    b['metal'] = mt
             self.sensors = {}
             if 'sensors' in d:
                 for x, y, t, dr, lv in d['sensors'].tolist():
@@ -7282,6 +8165,11 @@ class GasSim:
                 self.hinges = [h for h in self.hinges if h]
             self.aux[:] = d['aux'] if 'aux' in d else 0
             self.liq[:] = d['liq'] if 'liq' in d else 0
+            self.cry[:] = 0
+            if 'cry' in d and len(d['cry']) == len(G_CRYO_IX):
+                self.cry[G_CRYO_IX] = d['cry']
+                self.cryT[:] = d['cryT']
+            self.cry_on = bool(self.cry.any())
             self.phi[:] = d['phi'] if 'phi' in d else 0
             self.mol[:] = d['mol'] if 'mol' in d else 0
             self.molT[:] = d['molT'] if 'molT' in d else 293
@@ -7297,6 +8185,10 @@ class GasSim:
             self.comp_cache = {}
             self.open = bool(d['open'])
             self.void = bool(d['void']) if 'void' in d else False
+            self.tunnel = bool(d['tunnel']) if 'tunnel' in d else False
+            self.atm = max(G_ATM_MIN, min(G_ATM_MAX, float(d['atm']))) if 'atm' in d else 1.0
+            self.mach = max(0.0, min(G_MACH_MAX, float(d['mach']))) if 'mach' in d else 0.5
+            self.fan_v = self.wind() if self.tunnel else 0.0        # it was already blowing
             self.probes = {}
             if 'probes' in d:
                 for px_, py_ in d['probes'].tolist():
@@ -7309,8 +8201,247 @@ class GasSim:
             self.active = set(np.nonzero(live)[0].tolist()) | {0, 1}
 
 
+class GasAudio:
+    # every sound is made from what the gas is doing, no samples:
+    # jets hiss (small hole = high, wide nozzle = low), flames roar, sudden heat or a burst wall booms, turbines whine
+    RATE = 44100
+    BLOCK = 512
+    N = 1 << 17         # noise loop length, 3 s
+    BANDS = 40.0 * 2.0 ** np.arange(9) if np is not None else None      # 40 Hz .. 10 kHz
+
+    def __init__(self, play=True):
+        rng = np.random.default_rng(7)
+        f = np.maximum(np.fft.rfftfreq(self.N, 1 / self.RATE), 1e-3)
+        self.loops = np.zeros((9, self.N), np.float32)
+        for i, fc in enumerate(self.BANDS):
+            w = np.clip(1 - np.abs(np.log2(f / fc)), 0, 1)          # one octave wide each
+            x = np.fft.irfft(w * np.exp(2j * np.pi * rng.random(len(f))) / np.sqrt(f), self.N)
+            self.loops[i] = x / x.std()
+        self.rng = rng
+        self.pos = 0
+        self.g = np.zeros((2, 9))           # what each ear hears right now, per band
+        self.want = (np.zeros((2, 9)), np.zeros(9), [], 0.0)        # jets, flame, whines, hum
+        self.flame = np.zeros(9)
+        self.wob = np.ones(9)
+        self.tones = {}                     # shaft -> [phase, freq, loudness]
+        self.hum = [0.0, 0.0]
+        self.booms = deque()                # dict(E, t, ph, pan, air)
+        self.pings = deque()                # broken glass: [freq, phase, loudness, fade]
+        self.vol = 0.7
+        self.e_avg = 0.0
+        self.fed = -9.0
+        self.chan = None
+        if play:
+            self.start()
+
+    def start(self):
+        try:
+            pygame.mixer.quit()
+            pygame.mixer.init(self.RATE, -16, 2, 512, allowedchanges=0)
+            pygame.mixer.set_reserved(1)
+            self.chan = pygame.mixer.Channel(0)
+        except (pygame.error, AttributeError, NotImplementedError):
+            self.chan = None        # no sound card, stay quiet
+            return
+        self.on = True
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        # has to be done before pygame quits, the mixer must not vanish under the thread
+        if self.chan:
+            self.on = False
+            self.thread.join(1)
+            self.chan.stop()
+            self.chan = None
+
+    def run(self):
+        while self.on:
+            try:
+                if self.chan.get_queue() is None and not self.silent():
+                    b = np.concatenate([self.render() for _ in range(3)], 1)
+                    self.chan.queue(pygame.mixer.Sound(buffer=(b.T * 32000).astype(np.int16).tobytes()))
+                else:
+                    time.sleep(0.004)
+            except pygame.error:
+                return
+
+    def silent(self):
+        return self.vol <= 0 or (time.perf_counter() - self.fed > 0.6 and not self.booms and not self.pings and self.g.max() < 1e-4)
+
+    # ---- listening to the sim (main thread, once per frame)
+    @staticmethod
+    def runs(fast):
+        # how wide the fast stretch around each cell is, along the last axis
+        ix = np.arange(fast.shape[1])
+        a = np.maximum.accumulate(np.where(fast, -1, ix), 1)
+        b = np.minimum.accumulate(np.where(fast, fast.shape[1], ix)[:, ::-1], 1)[:, ::-1]
+        return b - a - 1
+
+    def jets(self, sim):
+        # shear between fast gas and slow gas next to it is what makes noise
+        P = np.zeros(9)
+        px = 0.0
+        gas = ~sim.solid
+        rho = None
+        for vel, ax in ((sim.u, 0), (sim.v, 1)):
+            q = np.abs(vel)
+            if q.max() < 0.16:
+                continue
+            if rho is None:
+                rho = np.minimum(sim.weigh(sim.n, sim.Mv) / 29, 6)
+            ok = gas[:-1] & gas[1:] if ax == 0 else gas[:, :-1] & gas[:, 1:]
+            q = q * ok
+            r_ = rho[:-1] if ax == 0 else rho[:, :-1]
+            if ax:
+                q, ok, r_ = q.T, ok.T, r_.T
+            q, ok, r_ = q[1:-1, 1:-1], ok[1:-1, 1:-1], r_[1:-1, 1:-1]
+            d = (np.abs(q[:, 1:] - q[:, :-1]) - 0.1) * (ok[:, 1:] & ok[:, :-1])
+            i, j = np.nonzero(d > 0)
+            if not len(i):
+                continue
+            w = self.runs(q > 0.2)
+            top = np.maximum(q[i, j], q[i, j + 1])
+            wd = np.maximum(np.maximum(w[i, j], w[i, j + 1]), 1)
+            pw = r_[i, j] * d[i, j] ** 2 * top ** 2 * wd ** 0.8
+            fc = 13000 * top / wd ** 0.8
+            P += np.bincount(np.clip(np.round(np.log2(fc / 40)), 0, 8).astype(int), pw, 9)
+            px += float((pw * (i if ax == 0 else j)).sum())
+        return P, px / max(P.sum(), 1e-9) / GW
+
+    def air(self, sim):
+        # thin air carries less sound, and in space only a dull rumble through the structure is left
+        if sim.void:
+            return np.where(self.BANDS < 500, 0.3, 0.05)
+        q = min(1.0, sim.atm) ** 0.3 if sim.open else 1.0
+        return q ** (1 + 0.25 * np.arange(9))
+
+    def ears(self, x):
+        x = max(0.0, min(1.0, x))
+        return np.array([1 - 0.6 * x, 0.4 + 0.6 * x])
+
+    def feed(self, sim, steps):
+        steps = max(1, steps)
+        air = self.air(sim)
+        P, px = self.jets(sim)
+        k = np.arange(9)
+        amp = np.zeros(9)
+        for b in np.flatnonzero(P > 0):
+            amp += P[b] * 10.0 ** (-np.where(k < b, 0.8 * (b - k), 0.35 * (k - b)))
+        jet = 0.75 * np.tanh(0.22 * np.sqrt(amp)) * air
+        # steady burning = roar, a sudden jump in heat = boom
+        E, sim.burn_e = sim.burn_e, 0.0
+        F, sim.fus_e = sim.fus_e, 0.0
+        B, sim.burst_e = sim.burst_e, 0.0
+        e = E / steps
+        new = max(0.0, e - 2.5 * self.e_avg) * steps
+        self.e_avg += (e - self.e_avg) * 0.06
+        r_ = max(0.0, min(1.0, (math.log10(e + 1) - 1.8) / 4.0))
+        flame = 0.75 * r_ ** 1.6 * np.exp(-0.5 * ((k - (3.6 - 2.2 * r_)) / 1.5) ** 2) * air
+        if new + B * 1500 > 3e4:
+            if E > B * 1500:
+                hot = np.clip(sim.T - 900, 0, None).sum(1)          # where the fire is
+                bx = float((hot * np.arange(len(hot))).sum() / max(hot.sum(), 1e-6)) / GW
+            else:
+                bx = sim.burst_x / GW
+            last = self.booms[-1] if self.booms else None
+            if last and last['t'] < 0.2:
+                last['E'] += new + B * 1500
+            else:
+                self.booms.append(dict(E=new + B * 1500, t=0.0, ph=0.0, ears=self.ears(bx), air=air))
+                while len(self.booms) > 6:
+                    self.booms.popleft()
+        if sim.shards:
+            for _ in range(min(14, 3 + sim.shards)):
+                self.pings.append([self.rng.uniform(2200, 7500), 0.0, self.rng.uniform(0.02, 0.07) * float(air[7]), self.rng.uniform(6, 22),
+                                   self.rng.uniform(0, 0.12)])
+            sim.shards = 0
+        # turbine blades passing by
+        whine = []
+        if G_TURB in sim.has:
+            kx, ky = np.nonzero(sim.kind == G_TURB)
+            for sh in sim.shafts:
+                if sh.get('teeth') or abs(sh['om']) < 0.004:
+                    continue
+                near = np.hypot(kx + 0.5 - sh['x'], ky + 0.5 - sh['y']) <= sh['R'] + 1.5
+                if near.any():
+                    tip = abs(sh['om']) * sh['R']
+                    f = abs(sh['om']) * steps * 60 / (2 * math.pi) * max(9, int(3 * sh['R']))
+                    whine.append((id(sh), max(50.0, min(6000.0, f)), 0.13 * min(1.0, tip / 0.4) ** 1.3 * float(air[4])))
+        hum = 0.0
+        if sim.mag_f is not None:
+            hum += 0.05
+        if F > 0:
+            hum += 0.2 * max(0.0, min(1.0, (math.log10(F / steps + 1) - 1.5) / 3.5))
+        wind = sim.fan_v * min(1.0, sim.atm) ** 0.5 if sim.tunnel else 0.0
+        jet = jet + 0.16 * wind * np.exp(-0.5 * ((k - 2.0 - 2 * wind) / 1.4) ** 2)
+        self.want = (self.ears(px if P.sum() > 0 else 0.5)[:, None] * jet, flame, whine[:4], hum)
+        self.fed = time.perf_counter()
+
+    # ---- making the wave
+    def render(self, quiet=None):
+        n, dt = self.BLOCK, self.BLOCK / self.RATE
+        jet, flame, whine, hum = self.want
+        if quiet if quiet is not None else time.perf_counter() - self.fed > 0.25:
+            jet, flame, whine, hum = 0 * jet, 0 * flame, [], 0.0         # paused, or on another screen
+        self.wob += (1 + 0.55 * self.rng.standard_normal(9) - self.wob) * 0.3
+        self.flame += (flame - self.flame) * np.where(flame > self.flame, 0.35, 0.08)
+        g = jet + self.flame * np.maximum(self.wob, 0.1)
+        t = (np.arange(n) + 1) / self.RATE
+        out = np.zeros((2, n))
+        k = np.arange(9)
+        for b in list(self.booms):
+            a = max(0.06, min(1.0, (math.log10(b['E']) - 4.3) / 4.0))        # size
+            tau = 0.05 + 0.75 * a ** 1.4
+            b['t'] += dt
+            env = math.exp(-b['t'] / tau)
+            peak = 5.6 - 4.6 * a - 1.2 * min(1.0, b['t'] / tau)       # small pops are bright, big ones deep, all get duller
+            sh = np.exp(-0.5 * ((k - peak) / 1.7) ** 2)
+            crack = np.exp(-b['t'] / 0.03) * (k > 3) * 0.5
+            g = g + b['ears'][:, None] * (1.15 * a ** 0.8 * (env * sh + crack * a ** 0.5) * b['air'])
+            fr = (150 - 90 * a) * (0.35 + 0.65 * math.exp(-b['t'] / 0.09))
+            ph = b['ph'] + 2 * math.pi * fr * t
+            b['ph'] = float(ph[-1])
+            out += 0.8 * a * math.exp(-b['t'] / (0.6 * tau)) * np.sin(ph) * float(b['air'][0]) * min(1.0, b['t'] / 0.015)
+            if env < 0.004:
+                self.booms.remove(b)
+        old = self.g
+        self.g = old + (g - old) * np.where(g > old, 0.6, 0.2)
+        i = self.pos
+        seg = self.loops[:, i:i + n]
+        self.pos = (i + n) % self.N
+        out += old @ seg + (self.g - old) @ (seg * (np.arange(n) / n))
+        for key, f, a in whine:
+            tn = self.tones.setdefault(key, [0.0, f, 0.0])
+            tn[1] += (f - tn[1]) * 0.15
+            tn.append(a)
+        for key, tn in list(self.tones.items()):
+            a = tn.pop() if len(tn) > 3 else 0.0
+            a0, tn[2] = tn[2], tn[2] + (a - tn[2]) * 0.15
+            ph = tn[0] + 2 * math.pi * tn[1] * t
+            tn[0] = float(ph[-1]) % (2 * math.pi)
+            out += (a0 + (tn[2] - a0) * np.arange(n) / n) * (np.sin(ph) + 0.35 * np.sin(2 * ph) + 0.2 * np.sin(3 * ph))
+            if a == 0 and tn[2] < 1e-4:
+                del self.tones[key]
+        h0, self.hum[1] = self.hum[1], self.hum[1] + (hum - self.hum[1]) * 0.08
+        if self.hum[1] > 1e-4:
+            ph = self.hum[0] + 2 * math.pi * 60 * t
+            self.hum[0] = float(ph[-1]) % (2 * math.pi)
+            out += (h0 + (self.hum[1] - h0) * np.arange(n) / n) * (0.8 * np.sin(ph) + 0.5 * np.sin(2 * ph) + 0.3 * np.sin(4 * ph))
+        for q in list(self.pings):
+            if q[4] > 0:
+                q[4] -= dt
+                continue
+            out += q[2] * np.sin(q[1] + 2 * math.pi * q[0] * t) * np.exp(-q[3] * t)
+            q[1] += 2 * math.pi * q[0] * dt
+            q[2] *= math.exp(-q[3] * dt)
+            if q[2] < 1e-4:
+                self.pings.remove(q)
+        return np.tanh(out * 0.9) * self.vol
+
+
 class GasMode:
-    # the gas lab screen: same window, tab flips between this and the circuits
+    # the kiwi utopia screen: same window, tab flips between this and the circuits
     def __init__(self, app):
         if not credits_ok():
             raise SystemExit
@@ -7321,7 +8452,20 @@ class GasMode:
         self.panx = self.pany = None
         self.pan_from = None
         self.fit = 1
+        self.mag_lock = False       # shift+f keeps the magnets on
+        self.world_open = False     # the edges / pressure / wind / sound panel
+        self.sliding = None
+        self.world_rc = pygame.Rect(0, 0, 0, 0)
+        self.smoke = np.zeros((0, 2), np.float32)       # smoke lines in the wind tunnel
+        self.smoke_d = 0.0
+        self.audio = GasAudio()
+        self.gpu, self.gpu_note = None, ''
+        self.cost, self.cost_t = {}, {}     # measured ms per step, (kind of scene, device) -> ms
+        self.on_gpu = False
+        if app.gas_opts['gpu'] and self.gpu_start(app.gas_opts['big']) and app.gas_opts['big']:
+            self.map_size(True)
         self.sim = GasSim()
+        self.map_paths()
         self.tool = 'BRUSH'
         self.mat = 'WALL'
         self.size = 2
@@ -7330,8 +8474,6 @@ class GasMode:
         self.drag = None
         self.dirty = False
         self.last_save = time.time()
-        self.path = os.path.join(os.path.dirname(save_path()), 'gas.npz')
-        self.world_path = os.path.join(os.path.dirname(save_path()), 'gas_world.bin')
         self.cs, self.x0, self.y0 = 5, 0, TOPH
         self.view_rect = pygame.Rect(0, TOPH, 800, 600)
         self.right_rect = pygame.Rect(800, TOPH, RPW, 600)
@@ -7356,6 +8498,9 @@ class GasMode:
         self.sps, self._steps, self._t0 = 240.0, 0, time.time()
         self.mat_scroll = 0
         self.list_bottom = 560
+        self.load()
+
+    def load(self):
         try:
             if os.path.exists(self.path):
                 self.sim.load(self.path)
@@ -7365,6 +8510,109 @@ class GasMode:
                 os.replace(self.path, self.path + '.bad')
             except OSError:
                 pass
+
+    # ---- gpu switch and the bigger map that comes with it
+    def map_size(self, big):
+        global GW, GH
+        k = 2 if big else 1
+        GW, GH = 224 * k, 152 * k
+
+    def map_paths(self):
+        d, q = os.path.dirname(save_path()), '_big' if GW > 224 else ''
+        self.path = os.path.join(d, f'gas{q}.npz')
+        self.world_path = os.path.join(d, f'gas_world{q}.bin')
+
+    def gpu_start(self, big):
+        k = 2 if big else 1
+        self.gpu_stop()
+        try:
+            self.gpu = GasGPU(224 * k + 2, 152 * k + 2)
+            self.gpu_note = self.gpu.name.split('/')[0][:44]
+            return True
+        except ImportError:
+            self.gpu_note = 'needs the newest exe' if FROZEN else 'needs moderngl (pip install moderngl)'
+        except Exception as err:
+            log_update(f'gpu: {err!r}')
+            self.gpu_note = 'no usable gpu found'
+        return False
+
+    def gpu_stop(self):
+        if self.gpu:
+            self.gpu.free()
+        self.gpu, self.on_gpu = None, False
+        self.cost, self.cost_t = {}, {}
+
+    def switch_map(self, big):
+        # both maps are their own world with their own save. the clipboard comes along, so builds can be copied over
+        self.save()
+        self.map_size(big)
+        self.map_paths()
+        self.sim = GasSim()
+        self.zcs = self.panx = self.pany = self.pan_from = None
+        self.drag = self.sel = self.cog_prev = self.link_sensor = self.link_target = self.rod_first = self.chain_first = None
+        self.pasting, self.pins, self.hist, self.rb_spr = False, [], {}, {}
+        self.slide, self.slide_img = 0.0, None
+        self.smoke = self.smoke[:0]
+        self.load()
+
+    def set_gpu(self, on):
+        op = self.app.gas_opts
+        ok = on and self.gpu_start(False)
+        if not ok:
+            self.gpu_stop()
+            if GW > 224:
+                self.switch_map(False)
+            op['big'] = 0
+        op['gpu'] = int(ok)
+        self.sim.gpu = None
+        self.app.dirty = True
+        self.app.say('gpu on, it is used whenever it beats the cpu' if ok else self.gpu_note if on else 'gpu off')
+
+    def set_big(self, big):
+        if not self.gpu:
+            return
+        if self.gpu_start(big):
+            self.switch_map(big)
+            self.app.gas_opts['big'] = int(big)
+            self.app.say('big map, a world of its own. ctrl+c here and paste there works' if big else 'normal map')
+        else:
+            self.set_gpu(False)
+        self.app.dirty = True
+
+    def run_sim(self):
+        # up to self.speed steps, on whatever is faster for this scene
+        sim, t0, done, frame = self.sim, time.perf_counter(), 0, pygame.time.get_ticks()
+        use, batch, key = False, False, None
+        if self.gpu:
+            sim.gpu = self.gpu
+            batch = sim.can_batch()
+            if batch or sim.flow_on_gpu():
+                key = 'batch' if batch else 'flow'
+                c, g = self.cost.get((key, 0)), self.cost.get((key, 1))
+                use = c is not None and (g is None or g < c)
+                old = frame - self.cost_t.get((key, not use), 0) > 8000        # look at the slower one again now and then
+                if c is not None and g is not None and old:
+                    use = not use
+        sim.gpu = self.gpu if use else None
+        while done < self.speed:
+            if use and batch and sim.can_batch():
+                k = min(8, self.speed - done)
+                sim.step_batch(k)
+            else:
+                k = 1
+                sim.step()
+            done += k
+            if time.perf_counter() - t0 > 0.022:
+                break       # slow pc: keep the frame rate, run the sim slower
+        if key:
+            ms = (time.perf_counter() - t0) * 1000 / done
+            q = (key, int(use))
+            old = self.cost.get(q)
+            self.cost[q] = ms if old is None or frame - self.cost_t.get(q, 0) > 4000 else old + (ms - old) * 0.1
+            self.cost_t[q] = frame
+        self.on_gpu = use
+        sim.gpu = None
+        return done
 
     # layout
     def layout(self, W, H):
@@ -7410,7 +8658,8 @@ class GasMode:
 
     # ------------------------------------------------------------ chrome: top bar, tools + materials panel, selection bar
     def in_view(self, pos):
-        return self.view_rect.collidepoint(pos) and not self.right_rect.collidepoint(pos)
+        return self.view_rect.collidepoint(pos) and not self.right_rect.collidepoint(pos) \
+            and not (self.world_open and self.world_rc.collidepoint(pos))
 
     def mat_nice(self, m):
         if any(ch.isdigit() for ch in m) or m in ('CO', 'CO2', 'SF6', 'LINK'):
@@ -7468,7 +8717,7 @@ class GasMode:
         compact = W < 1180
         x0 = 10 if W < 940 else 176
         b = [(pygame.Rect(x0, y, 84, h), 'tab_circuit', 'Circuits', 'seg'),
-             (pygame.Rect(x0 + 84, y, 84, h), 'noop', 'Gas lab', 'seg_on')]
+             (pygame.Rect(x0 + 84, y, 84, h), 'noop', 'Kiwi Utopia', 'seg_on')]
         x = x0 + 190
         b.append((pygame.Rect(x, y, 34, h), 'pause', '', 'pause'))
         x += 40
@@ -7479,11 +8728,12 @@ class GasMode:
         b.append((pygame.Rect(x + 78, y, 28, h), 'speed+', '', 'plus'))
         x += 118
         sim = self.sim
-        edge = 'void' if sim.void else 'air' if sim.open else 'closed'
+        edge = sim.edges()
         items = [('gravity', 'Gravity' if not compact else 'Grav', 78 if not compact else 56),
-                 ('edges', f'Edges: {edge}' if not compact else edge.title(), 118 if not compact else 64),
+                 ('edges', f'World: {edge}' if not compact else edge.title(), 118 if not compact else 64),
                  ('smooth', 'Smooth', 70),
-                 ('view', f'View: {G_VIEWS[self.view]}' if not compact else G_VIEWS[self.view].title(), 132 if not compact else 92)]
+                 ('view', f'View: {G_VIEWS[self.view]}' if not compact else G_VIEWS[self.view].title(), 132 if not compact else 92),
+                 ('sound', 'Sound', 62)]
         lim = W - 60
         for act, lab, w in items:
             if x + w > lim:
@@ -7508,19 +8758,16 @@ class GasMode:
         elif act == 'speed-':
             self.speed = max(1, self.speed // 2)
         elif act == 'speed+':
-            self.speed = min(32, self.speed * 2)
+            self.speed = min(128 if self.gpu else 32, self.speed * 2)
         elif act == 'gravity':
             sim.gravity = not sim.gravity
             sim.update_ambient()
             self.dirty = True
         elif act == 'edges':
-            if sim.open and not sim.void:
-                sim.open = False
-            elif not sim.open:
-                sim.open, sim.void = True, True
-            else:
-                sim.void = False
-            self.dirty = True
+            self.world_open = not self.world_open
+        elif act == 'sound':
+            self.app.gas_opts['mute'] = int(not self.app.gas_opts['mute'])
+            self.app.dirty = True
         elif act == 'smooth':
             self.smooth = not self.smooth
         elif act == 'view':
@@ -7538,6 +8785,181 @@ class GasMode:
         elif act == 'delete':
             self.delete_selection()
 
+    # ---- the world panel: edges, outside pressure, wind, sound
+    def set_edges(self, mode):
+        self.sim.set_edges(mode)
+        self.smoke = self.smoke[:0]
+        self.app.say('edges: ' + dict(G_EDGES)[mode])
+        self.dirty = True
+
+    def world_rows(self):
+        # [(kind, name, rect)]
+        W = pygame.display.get_surface().get_width()
+        bx = next((r.x for r, act, _, _ in self.g_top(W) if act == 'edges'), 10)
+        w = 330
+        x, y = max(6, min(bx, self.view_rect.right - w - 6)), TOPH + 6
+        rows, top = [], y
+        y += 10
+        bw = (w - 20 - 18) // 4
+        for i, (m, _) in enumerate(G_EDGES):
+            rows.append(('edge', m, pygame.Rect(x + 10 + i * (bw + 6), y, bw, 28)))
+        y += 40
+        names = ['atm'] if not self.sim.void else []
+        if self.sim.tunnel:
+            names.append('mach')
+        for nm in names + ['vol']:
+            rows.append(('slide', nm, pygame.Rect(x + 14, y + 22, w - 28, 14)))
+            y += 48
+        bx = x + 10
+        for nm, bw in ([('smoke', 74)] if self.sim.tunnel else []) + [('gpu', 60)] + ([('big', 90)] if self.gpu else []):
+            rows.append(('btn', nm, pygame.Rect(bx, y, bw, 26)))
+            bx += bw + 6
+        y += 34
+        rows.append(('note', self.gpu_text(), pygame.Rect(x + 14, y, w - 28, 16)))
+        y += 22
+        self.world_rc = pygame.Rect(x, top, w, y - top + 4)
+        return rows
+
+    def slider(self, nm, t=None):
+        # position 0..1 of a slider, or move it
+        sim, op = self.sim, self.app.gas_opts
+        lg = math.log(G_ATM_MAX / G_ATM_MIN)
+        if t is None:
+            return {'atm': math.log(sim.atm / G_ATM_MIN) / lg, 'mach': sim.mach / G_MACH_MAX, 'vol': op['vol']}[nm]
+        t = max(0.0, min(1.0, t))
+        if nm == 'atm':
+            P = G_ATM_MIN * math.exp(t * lg)
+            sim.set_atm(1.0 if 0.94 < P < 1.06 else P)
+            self.dirty = True
+        elif nm == 'mach':
+            sim.mach = round(t * G_MACH_MAX, 2)
+            self.dirty = True
+        else:
+            op['vol'], op['mute'] = round(t, 2), 0
+            self.app.dirty = True
+
+    def slider_text(self, nm):
+        sim = self.sim
+        if nm == 'atm':
+            P = sim.atm
+            alt = 'sea level' if P == 1 else f'about {-7.4 * math.log(P):.0f} km up' if P < 0.93 else 'thicker than sea level' if P > 1 else 'near sea level'
+            return 'outside pressure' if sim.open else 'pressure', (f'{P:.2f}' if P >= 0.1 else f'{P:.4f}') + f' atm, {alt}'
+        if nm == 'mach':
+            return 'wind', f'mach {sim.mach:.2f}, {sim.mach * 343:.0f} m/s'
+        return 'sound', 'off' if self.app.gas_opts['mute'] else f"{self.app.gas_opts['vol'] * 100:.0f}%"
+
+    def world_event(self, e):
+        if e.type == pygame.MOUSEBUTTONUP and e.button == 1 and self.sliding:
+            self.sliding = None
+            return True
+        if e.type == pygame.MOUSEMOTION and self.sliding:
+            nm, rc = self.sliding
+            self.slider(nm, (e.pos[0] - rc.x) / rc.w)
+            return True
+        if not self.world_open:
+            return False
+        if e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
+            self.world_open = False
+            return True
+        if e.type == pygame.MOUSEBUTTONDOWN:
+            rows = self.world_rows()
+            if not self.world_rc.collidepoint(e.pos):
+                return False
+            for kd, nm, rc in rows if e.button == 1 else []:
+                if kd == 'slide' and rc.inflate(12, 18).collidepoint(e.pos):
+                    self.sliding = (nm, rc)
+                    self.slider(nm, (e.pos[0] - rc.x) / rc.w)
+                elif kd == 'edge' and rc.collidepoint(e.pos):
+                    self.set_edges(nm)
+                elif kd == 'btn' and rc.collidepoint(e.pos):
+                    self.world_btn(nm)
+            return True
+        return False
+
+    def world_note(self):
+        sim = self.sim
+        t = f'   mach {sim.mach:.2f} wind' if sim.tunnel else ''
+        return t + (f'   {sim.atm:.3g} atm outside' if sim.open and not sim.void and sim.atm != 1 else '')
+
+    def gpu_text(self):
+        if self.gpu:
+            return f"{'gpu' if self.on_gpu else 'cpu'} is faster right now, {self.gpu_note}" if self.cost else self.gpu_note
+        return self.gpu_note or 'gpu: only turn it on if you have a decent one'
+
+    def world_btn(self, nm):
+        if nm == 'gpu':
+            return self.set_gpu(not self.gpu)
+        if nm == 'big':
+            return self.set_big(GW == 224)
+        op = self.app.gas_opts
+        op[nm] = int(not op[nm])
+        self.app.dirty = True
+
+    def draw_world(self, surf):
+        app, mp = self.app, pygame.mouse.get_pos()
+        rows = self.world_rows()
+        pygame.draw.rect(surf, PANEL, self.world_rc, border_radius=12)
+        pygame.draw.rect(surf, PART_LINE, self.world_rc, 1, border_radius=12)
+        for kd, nm, rc in rows:
+            if kd == 'edge':
+                app.draw_btn(surf, rc, nm.title(), 'seg', mp, nm == self.sim.edges())
+            elif kd == 'btn':
+                app.draw_btn(surf, rc, {'gpu': 'GPU', 'big': 'Big map'}.get(nm, nm.title()), 'toggle', mp, bool(app.gas_opts[nm]))
+            elif kd == 'note':
+                s_ = app.ui_s.render(nm, True, TEXT_DIM)
+                surf.blit(s_, rc.topleft, (0, 0, rc.w, 20))
+            else:
+                a, b = self.slider_text(nm)
+                s_ = app.ui_s.render(a, True, TEXT_DIM)
+                surf.blit(s_, (rc.x, rc.y - 20))
+                s_ = app.ui_s.render(b, True, TEXT)
+                surf.blit(s_, (rc.right - s_.get_width(), rc.y - 20))
+                t = self.slider(nm)
+                kx = rc.x + int(t * rc.w)
+                pygame.draw.rect(surf, CARD_HI, (rc.x, rc.centery - 3, rc.w, 6), border_radius=3)
+                pygame.draw.rect(surf, ON, (rc.x, rc.centery - 3, kx - rc.x, 6), border_radius=3)
+                pygame.draw.circle(surf, TEXT, (kx, rc.centery), 8 if self.sliding and self.sliding[0] == nm else 7)
+
+    # ---- smoke lines, so the wind can be seen
+    def move_smoke(self, steps):
+        sim = self.sim
+        if not sim.tunnel or not self.app.gas_opts['smoke']:
+            self.smoke = self.smoke[:0]
+            return
+        uc = np.zeros(sim.T.shape, np.float32)
+        vc = np.zeros(sim.T.shape, np.float32)
+        uc[1:-1] = 0.5 * (sim.u[1:] + sim.u[:-1])
+        vc[:, 1:-1] = 0.5 * (sim.v[:, 1:] + sim.v[:, :-1])
+        q = self.smoke
+        parts = max(1, int(math.ceil(steps * max(0.1, sim.fan_v))))
+        dt = steps / parts
+        for _ in range(parts):
+            self.smoke_d += sim.fan_v * dt
+            if self.smoke_d >= 1.2:
+                self.smoke_d = 0.0
+                y = np.arange(6, GH, 9, dtype=np.float32) + 1
+                q = np.concatenate([q, np.stack([np.full(len(y), 1.5, np.float32), y], 1)])
+            if not len(q):
+                break
+            gx, gy = q[:, 0] - 0.5, q[:, 1] - 0.5
+            i, j = np.clip(gx.astype(int), 0, sim.W2 - 2), np.clip(gy.astype(int), 0, sim.H2 - 2)
+            a, b = gx - i, gy - j
+            mix = lambda f: (f[i, j] * (1 - a) + f[i + 1, j] * a) * (1 - b) + (f[i, j + 1] * (1 - a) + f[i + 1, j + 1] * a) * b
+            q = q + dt * np.stack([mix(uc), mix(vc)], 1)
+            ix, iy = q[:, 0].astype(int), q[:, 1].astype(int)
+            ok = (q[:, 0] >= 1) & (ix < sim.W2 - 1) & (q[:, 1] >= 1) & (iy < sim.H2 - 1)
+            q, ix, iy = q[ok], ix[ok], iy[ok]
+            q = q[~sim.solid[ix, iy]]
+        self.smoke = q[-6000:]
+
+    def draw_smoke(self, surf):
+        if not len(self.smoke):
+            return
+        cs = self.cs
+        d = max(1, cs // 2)
+        for x, y in ((self.smoke - 1) * cs + (self.x0, self.y0)).astype(int).tolist():
+            surf.fill((226, 232, 240), (x, y, d, d))
+
     def start_slide(self, d):
         try:
             self.slide_img = pygame.display.get_surface().subsurface(self.view_rect).copy()
@@ -7552,6 +8974,7 @@ class GasMode:
             return False
         self.start_slide(d)
         amt = G_SLAB * d
+        self.smoke = self.smoke - np.array([amt, 0], np.float32)
         self.sel = None
         self.drag = None
         self.pasting = False
@@ -7575,7 +8998,7 @@ class GasMode:
         self.mat = m
         if self.tool in ('SELECT', 'ERASE'):
             self.tool = 'BRUSH'
-        if m not in ('VALVE', 'IGNITER', 'CONTROL ROD'):
+        if m not in G_LINK_MATS:
             self.link_sensor = None
         if m != 'LINK':
             self.link_target = None
@@ -7606,6 +9029,8 @@ class GasMode:
     def chrome_event(self, e):
         W, H = pygame.display.get_surface().get_size()
         mp = getattr(e, 'pos', None) or pygame.mouse.get_pos()
+        if not self.help_open and self.world_event(e):
+            return True
         if e.type == pygame.KEYDOWN and self.search_focus:
             k = e.key
             if k in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER):
@@ -7684,6 +9109,10 @@ class GasMode:
             return (255, 170, 60)
         if m == 'WATER':
             return (60, 130, 230)
+        if m in G_LIQ_MATS:
+            return tuple(int(c) for c in G_LIQ_COL[G_IDX[G_LIQ_MATS[m]]])
+        if m == 'METAL BLOCK':
+            return G_METAL_COLOR
         if m in G_MECH:
             return (200, 204, 214)
         if comp:
@@ -7702,7 +9131,7 @@ class GasMode:
         col = self.mat_color(m)
         dark = tuple(int(v * 0.55) for v in col)
         cx, cy = w // 2, h // 2
-        if m in G_SOLID_MATS or m == 'BLOCK':
+        if m in G_SOLID_MATS or m in ('BLOCK', 'METAL BLOCK'):
             r = pygame.Rect(0, 0, 34, 26)
             r.center = (cx, cy)
             pygame.draw.rect(ic, col, r, border_radius=5)
@@ -7727,6 +9156,10 @@ class GasMode:
             elif m == 'URANIUM':
                 pygame.draw.circle(ic, dark, (cx, cy), 7, 2)
                 pygame.draw.circle(ic, dark, (cx, cy), 2)
+            elif m == 'MAGNET':
+                pygame.draw.arc(ic, (240, 240, 245), (cx - 8, cy - 8, 16, 16), 0, math.pi, 4)
+                for sg in (-1, 1):
+                    pygame.draw.line(ic, (240, 240, 245), (cx + sg * 6, cy), (cx + sg * 6, cy + 8), 4)
             elif m == 'SOURCE':
                 pygame.draw.circle(ic, dark, (cx, cy), 7, 2)
                 pygame.draw.line(ic, dark, (cx, cy - 4), (cx, cy + 4), 2)
@@ -7771,7 +9204,7 @@ class GasMode:
             for k in range(12):
                 an = k * math.pi / 6
                 pygame.draw.circle(ic, TEXT_DIM, (cx + 12 * math.cos(an), cy + 12 * math.sin(an)), 1)
-        elif m == 'WATER':
+        elif m == 'WATER' or m in G_LIQ_MATS:
             for k in range(3):
                 pts = [(cx - 16 + i * 4, cy - 8 + k * 8 + (3 if i % 2 else 0)) for i in range(9)]
                 pygame.draw.lines(ic, col, False, pts, 3)
@@ -7864,7 +9297,7 @@ class GasMode:
         for r, act, label, kind in self.g_top(W):
             icon = {'pause': 'pause', 'step': 'step', 'minus': 'minus', 'plus': 'plus', 'help': 'help'}.get(kind)
             active = (kind == 'pause' and self.paused) or (act == 'gravity' and sim.gravity) or (act == 'smooth' and self.smooth) \
-                or (act == 'view' and self.view) or (kind == 'help' and self.help_open) or (act == 'edges' and not sim.open)
+                or (act == 'view' and self.view) or (kind == 'help' and self.help_open) or (act == 'edges' and self.world_open) or (act == 'sound' and not app.gas_opts['mute'])
             app.draw_btn(surf, r, label, 'toggle' if kind == 'toggle' else kind, mp, active, icon)
         st = ('paused' if self.paused else f'{self.sps:.0f} steps/s') + ('' if not self.sym else ' · mirror ' + 'xyb'[self.sym - 1])
         s_ = app.ui_s.render(st, True, SEL if self.paused else TEXT_DIM)
@@ -7878,7 +9311,7 @@ class GasMode:
             sg = 1 if d_ > 0 else -1
             pygame.draw.lines(surf, TEXT if hov else TEXT_DIM, False, [(cx - 4 * sg, cy - 8), (cx + 4 * sg, cy), (cx - 4 * sg, cy + 8)], 3)
         lo_x = self.sim.wx
-        s_ = app.ui_s.render(f'world x {lo_x:,} to {lo_x + GW:,}   (arrow keys scroll)', True, TEXT_DIM)
+        s_ = app.ui_s.render(f'world x {lo_x:,} to {lo_x + GW:,}   (arrow keys scroll)' + self.world_note(), True, TEXT_DIM)
         surf.blit(s_, (self.view_rect.x + 10, self.view_rect.bottom - 22))
         # selection actions
         for r, act, lab in self.sel_buttons():
@@ -7888,6 +9321,8 @@ class GasMode:
             pygame.draw.rect(surf, ON if hot else PART_LINE, r, 1, border_radius=8)
             s_ = app.ui.render(lab, True, (8, 16, 30) if hot else TEXT)
             surf.blit(s_, s_.get_rect(center=r.center))
+        if self.world_open:
+            self.draw_world(surf)
         # toast
         msg, until = app.toast
         if msg and time.time() < until:
@@ -7913,7 +9348,7 @@ class GasMode:
         box.center = (W // 2, H // 2)
         pygame.draw.rect(surf, PANEL, box, border_radius=14)
         pygame.draw.rect(surf, PART_LINE, box, 1, border_radius=14)
-        t = app.ui_h.render('gas lab keys', True, TEXT)
+        t = app.ui_h.render('kiwi utopia keys', True, TEXT)
         surf.blit(t, (box.x + 24, box.y + 18))
         for i, ln in enumerate(lines):
             col, row = divmod(i, half)
@@ -8003,19 +9438,26 @@ class GasMode:
             sim.erase(mask)
         elif self.mat in G_SOLID_MATS:
             link = -1
-            if self.link_sensor and self.mat in ('VALVE', 'IGNITER', 'CONTROL ROD'):
+            if self.link_sensor and self.mat in G_LINK_MATS:
                 link = self.link_sensor[0] * sim.H2 + self.link_sensor[1]
             sim.set_solid(mask, G_SOLID_MATS[self.mat], link)
         elif self.mat in G_SENSOR_TYPES or self.mat in ('LINK', 'THRUST PROBE') + G_MECH:
             pass        # sensors and links are placed one click at a time
-        elif self.mat == 'BLOCK':
+        elif self.mat in ('BLOCK', 'METAL BLOCK'):
             self.app.say('draw blocks with RECT')
         elif self.mat in ('HEAT BRUSH', 'COOL BRUSH'):
             m = mask & ~sim.solid
             d = amount * 400 * (1 if self.mat == 'HEAT BRUSH' else -1)
-            sim.T[m] = np.clip(sim.T[m] + d, 20, 5000)
+            pl = sim.n[G_IDX['PLASMA']][m] > 1e-2
+            if d > 0:       # plasma takes a lot more heat than normal gas
+                sim.T[m] = np.minimum(sim.T[m] + np.where(pl, d * 4, d), np.where(pl, G_PL_MAX, 5000))
+            else:           # gets finer the colder it is, so liquid helium temperatures are reachable
+                sim.T[m] = np.maximum(sim.T[m] - np.minimum(-d, 0.15 * sim.T[m]), G_TMIN)
+                sim.cryT[m] = np.minimum(sim.cryT[m], sim.T[m])
         elif self.mat == 'VACUUM':
             sim.drain(mask, 0.5 if amount < 1 else 0.0)
+        elif self.mat in G_LIQ_MATS:
+            sim.add_cryo(mask, G_LIQ_MATS[self.mat], amount * 60)
         elif self.mat == 'WATER':
             m = mask & ~sim.solid
             sim.liq[m] = np.minimum(G_LIQ_CAP, sim.liq[m] + amount * 6)
@@ -8095,20 +9537,13 @@ class GasMode:
             elif k == pygame.K_SPACE:
                 self.paused = not self.paused
             elif k == pygame.K_UP:
-                self.speed = min(32, self.speed * 2)
+                self.speed = min(128 if self.gpu else 32, self.speed * 2)
             elif k == pygame.K_DOWN:
                 self.speed = max(1, self.speed // 2)
             elif k == pygame.K_o:
-                # open air -> closed box -> open to empty space -> ...
-                sim = self.sim
-                if sim.open and not sim.void:
-                    sim.open = False
-                elif not sim.open:
-                    sim.open, sim.void = True, True
-                else:
-                    sim.void = False
-                self.app.say('edges: open to space (gas that leaves is gone)' if sim.void else 'edges: open to air' if sim.open else 'edges: closed box')
-                self.dirty = True
+                # open air -> closed box -> empty space -> wind tunnel -> ...
+                modes = [m_ for m_, _ in G_EDGES]
+                self.set_edges(modes[(modes.index(self.sim.edges()) + 1) % 4])
             elif k == pygame.K_t and not ctrl:
                 self.view = (self.view + 1) % len(G_VIEWS)
                 self.app.say('view: ' + G_VIEWS[self.view])
@@ -8117,6 +9552,14 @@ class GasMode:
                 self.app.say('smooth gas on' if self.smooth else 'smooth gas off')
             elif k == pygame.K_p:
                 self.sim.set_valves(True)
+            elif k == pygame.K_f and not ctrl:
+                self.mag_lock = shift and not self.mag_lock
+                self.sim.set_magnets(True if not shift else self.mag_lock)
+                if shift:
+                    self.app.say('magnets stay on' if self.mag_lock else 'magnets off')
+            elif k == pygame.K_n and not ctrl:
+                self.g_action('sound')
+                self.app.say('sound off' if self.app.gas_opts['mute'] else 'sound on')
             elif k == pygame.K_g:
                 self.sim.gravity = not self.sim.gravity
                 self.sim.update_ambient()
@@ -8130,6 +9573,8 @@ class GasMode:
                 self.size = max(0, self.size - 1)
         elif e.type == pygame.KEYUP and e.key == pygame.K_p:
             self.sim.set_valves(False)
+        elif e.type == pygame.KEYUP and e.key == pygame.K_f:
+            self.sim.set_magnets(self.mag_lock)
         elif e.type == pygame.KEYUP and e.key == pygame.K_k:
             self.sim.starter = False
         elif e.type == pygame.MOUSEWHEEL:
@@ -8232,11 +9677,11 @@ class GasMode:
                             self.link_id = lk['id']
                             self.dirty = True
                             self.app.say(self.sim.describe(*key))
-                    elif sn or kd in (G_VALVE, G_IGNITER, G_CTRL):
+                    elif sn or kd in G_LINKABLE:
                         self.link_target = key
                         self.app.say('now place a link cell, it connects to this (esc to stop)')
                     elif self.link_target is None:
-                        self.app.say('click a sensor, valve or igniter first, then place the link')
+                        self.app.say('click a sensor, valve, igniter or magnet first, then place the link')
                     elif not self.sim.add_link(key[0], key[1], self.link_id, self.link_target):
                         self.app.say('links go on empty cells')
                     else:
@@ -8247,7 +9692,7 @@ class GasMode:
                     self.app.say(self.sim.cycle(key[0], key[1]))
                     self.dirty = True
                     return None
-                if sn and self.mat in ('VALVE', 'IGNITER', 'CONTROL ROD'):
+                if sn and self.mat in G_LINK_MATS:
                     # click a sensor first, then whatever valves / igniters you draw follow it
                     if self.link_sensor == key:
                         self.link_sensor = None
@@ -8315,17 +9760,18 @@ class GasMode:
             elif d['tool'] == 'RECT':
                 if d['erase']:
                     self.apply(self.rect_mask(d['start'], d['cur'], False), 1.0, erase=True)
-                elif self.mat == 'BLOCK':
+                elif self.mat in ('BLOCK', 'METAL BLOCK'):
+                    mt = self.mat != 'BLOCK'
                     (ax, ay), (bx, by) = d['start'], d['cur']
-                    if not self.sim.add_body(ax + 1, ay + 1, bx + 1, by + 1):
+                    if not self.sim.add_body(ax + 1, ay + 1, bx + 1, by + 1, mt):
                         self.app.say('block needs empty space')
                     W2, H2 = self.sim.W2, self.sim.H2
                     if self.sym in (1, 3):
-                        self.sim.add_body(W2 - 1 - (ax + 1), ay + 1, W2 - 1 - (bx + 1), by + 1)
+                        self.sim.add_body(W2 - 1 - (ax + 1), ay + 1, W2 - 1 - (bx + 1), by + 1, mt)
                     if self.sym in (2, 3):
-                        self.sim.add_body(ax + 1, H2 - 1 - (ay + 1), bx + 1, H2 - 1 - (by + 1))
+                        self.sim.add_body(ax + 1, H2 - 1 - (ay + 1), bx + 1, H2 - 1 - (by + 1), mt)
                     if self.sym == 3:
-                        self.sim.add_body(W2 - 1 - (ax + 1), H2 - 1 - (ay + 1), W2 - 1 - (bx + 1), H2 - 1 - (by + 1))
+                        self.sim.add_body(W2 - 1 - (ax + 1), H2 - 1 - (ay + 1), W2 - 1 - (bx + 1), H2 - 1 - (by + 1), mt)
                     self.dirty = True
                 else:
                     solid = self.mat in G_SOLID_MATS
@@ -8374,17 +9820,17 @@ class GasMode:
             self.apply(self.seg_mask(d['last'], d['cur'], self.size), 0.12, erase=d['erase'])
             d['last'] = d['cur']
         if not self.paused:
-            t0 = time.perf_counter()
-            done = 0
-            for _ in range(self.speed):
-                self.sim.step()
-                done += 1
-                if time.perf_counter() - t0 > 0.022:
-                    break       # slow pc: keep the frame rate, run the sim slower
+            done = self.run_sim()
             self.sim.move_debris(done, dt)
+            self.move_smoke(done)
+            op = self.app.gas_opts
+            self.audio.vol = 0.0 if op['mute'] else op['vol'] ** 1.5
+            if self.app.mode == 'gas':
+                self.audio.feed(self.sim, done)
             fd = self.sim.follow_frame() if self.sim.frames else 0
             if fd:
                 self.start_slide(fd)
+                self.smoke = self.smoke - np.array([G_SLAB * fd, 0], np.float32)
                 self.pins = [(x - G_SLAB * fd, y) for (x, y) in self.pins if 0 <= x - G_SLAB * fd < GW]
                 self.hist = {}
                 self.sel = None
@@ -8573,6 +10019,7 @@ class GasMode:
             if cs0 != 1:
                 img = pygame.transform.scale(img, ((vx1 - vx0) * cs0, (vy1 - vy0) * cs0))
         surf.blit(img, (self.x0 + vx0 * cs0, self.y0 + vy0 * cs0))
+        self.draw_smoke(surf)
         self.smooth_objects(surf)
         self.draw_rbodies(surf)
         ds = max(2, self.cs)
@@ -8865,7 +10312,7 @@ def pick_difficulty(surf):
     f = pygame.font.SysFont('consolas,dejavusansmono,monospace', 20)
     big = pygame.font.SysFont('consolas,dejavusansmono,monospace', 40, bold=True)
     opts = [('EASY', 'everything unlocked (how it works now)', (110, 200, 140)),
-            ('HARD', 'circuits: only NAND, source, switch, button, lamp, display, touch, pin\ngas lab: no premixed gases, every part can break', (235, 110, 90))]
+            ('HARD', 'circuits: only NAND, source, switch, button, lamp, display, touch, pin\nkiwi utopia: no premixed gases, every part can break', (235, 110, 90))]
     while True:
         surf = pygame.display.get_surface()
         w, h = surf.get_size()
@@ -8983,6 +10430,7 @@ def main():
     if app.editing:
         app.finish_edit(True)
     if gas is not None:
+        gas.audio.stop()
         gas.save()
     app.save()
     pygame.quit()

@@ -13,6 +13,10 @@ try:
     import numba  # noqa  (fast gas kernels, the game falls back to numpy without it)
 except Exception:
     pass
+try:
+    import moderngl, glcontext  # noqa  (gpu switch in kiwi utopia, optional)
+except Exception:
+    pass
 import launcher
 
 if __name__ == '__main__':
