@@ -30,6 +30,7 @@ def test_build():
             shutil.copytree(old, new, ignore=shutil.ignore_patterns('code', 'jit', 'version.txt', 'whatsnew.*', '*.log'))
         except (OSError, shutil.Error):
             pass
+    os.makedirs(new, exist_ok=True)
     os.environ['LOGICSIM_SAVE'] = os.path.join(new, 'save.json')
     os.environ['LOGICSIM_TEST'] = '1'
 
@@ -39,6 +40,7 @@ def selftest(path):
     out = []
     try:
         import current
+        out.append('saves in ' + os.path.dirname(current.base_save_path()))
         out.append(f'numba {numba.__version__}, moderngl {moderngl.__version__}')
         g = current.GasGPU(226, 154)
         out += [f"{g.ctx.info['GL_VENDOR']} | {g.name} | {g.ctx.info['GL_VERSION']}", f'gpu ok, off by {g.check():.3g} atm']
