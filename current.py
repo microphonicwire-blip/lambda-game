@@ -530,7 +530,9 @@ class Updater:
                 self.news = True
             except Exception:
                 self.close_news()
-        if GITHUB_REPO:
+        if os.environ.get('LOGICSIM_TEST'):
+            self.note = 'test build, no updates'
+        elif GITHUB_REPO:
             self.state = 'checking'
             if start:
                 threading.Thread(target=self._check, daemon=True).start()
@@ -4651,26 +4653,22 @@ def warm_numba():
 G_GLSL_HEAD = """
 #version 430
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(std430, binding = 0) buffer B0 { float n[]; };
-layout(std430, binding = 1) buffer B1 { float nn[]; };
-layout(std430, binding = 2) buffer B2 { float T[]; };
-layout(std430, binding = 3) buffer B3 { float Tn[]; };
-layout(std430, binding = 4) buffer B4 { vec4 A[]; };        // heat capacity, pressure, density, amount
-layout(std430, binding = 5) buffer B5 { vec2 V[]; };
-layout(std430, binding = 6) buffer B6 { vec2 Vo[]; };
-layout(std430, binding = 7) buffer B7 { uint M[]; };        // 1 solid, 2 near wall, 4 ring, kind << 8, aux << 16, spark << 24
-layout(std430, binding = 8) buffer B8 { vec2 Q[]; };        // outflow limit, heat
-layout(std430, binding = 9) buffer B9 { uint burnt; };
+BUFFERS
 uniform int W, H, S, edge, k;       // edge: 0 leave alone, 1 closed, 2 air, 3 void, 4 tunnel
 uniform float cv[NSP], Mv[NSP], amb[NSP];
 uniform int slot[NSP];
 uniform float atm, wind, mach, snd, grav, pmax;
 int at(int i, int j) { return i * H + j; }
 int nq(int q, int i, int j) { return (q * W + i) * H + j; }
+"""
+G_GLSL_MASK = """
 bool sol(int i, int j) { return (M[at(i, j)] & 1u) != 0u; }
 int kind(int i, int j) { return int((M[at(i, j)] >> 8) & 255u); }
 int aux(int i, int j) { return int((M[at(i, j)] >> 16) & 255u); }
 """
+# A: heat capacity, pressure, density, amount. M: 1 solid, 2 near wall, 4 ring, kind << 8, aux << 16, spark << 24. Q: outflow limit, heat
+G_GLSL_BUF = dict(n='float n[]', nn='float nn[]', T='float T[]', Tn='float Tn[]', A='vec4 A[]', V='vec2 V[]', Vo='vec2 Vo[]',
+                  M='uint M[]', Q='vec2 Q[]', burnt='uint burnt')
 G_GLSL = {
     'edge': """
 void cell(int i, int j) {
@@ -4870,6 +4868,7 @@ void cell(int i, int j) {
 
 class GasGPU:
     # one instance per map size. raises if there is no usable gpu
+    fine = False        # passed check() once since the start
     SOFT = ('llvmpipe', 'softpipe', 'swiftshader', 'gdi generic', 'basic render')
 
     def __init__(self, W, H):
@@ -4907,14 +4906,22 @@ class GasGPU:
         lv = lambda a: ', '.join(f'{float(v)}' for v in a)
         head, rest = G_GLSL_HEAD.strip().split('\n', 1)
         head += ''.join(f'\n#define {a} {b}' for a, b in defs.items()) + ''.join(f'\n#define {a} {float(b):.9e}' for a, b in flt.items())
-        self.prog = {}
+        self.prog, self.uses, self.src = {}, {}, {}
         for nm, src in G_GLSL.items():
             src = src.replace('BURN', '\n'.join(burn)).replace('HOTLV', lv(G_HEAT_LEVELS)).replace('COLDLV', lv(G_COOL_LEVELS))
             main = 'void main() { ivec2 q = ivec2(gl_GlobalInvocationID.xy); if (q.x < W && q.y < H) cell(q.x, q.y); }'
-            self.prog[nm] = self.ctx.compute_shader(f'{head}\n{rest}\n{src}\n{main}')
+            if re.search(r'\b(sol|kind|aux)\(', src):
+                src = G_GLSL_MASK + src
+            # each shader only gets the buffers it uses: 8 is all that opengl promises, some drivers stop there
+            use = [q for q in G_GLSL_BUF if re.search(rf'\b{q}\b' + ('' if q == 'burnt' else r'\['), src)]
+            bufs = '\n'.join(f'layout(std430, binding = {i}) buffer B{i} {{ {G_GLSL_BUF[q]}; }};' for i, q in enumerate(use))
+            self.uses[nm] = use
+            self.src[nm] = f'{head}\n{rest}\n{src}\n{main}'.replace('BUFFERS', bufs)
+            self.prog[nm] = self.ctx.compute_shader(self.src[nm])
         c = W * H * 4
         mk = lambda size: self.ctx.buffer(reserve=size, dynamic=True)
         self.b = dict(n=mk(c * N), nn=mk(c * N), T=mk(c), Tn=mk(c), A=mk(c * 4), V=mk(c * 2), Vo=mk(c * 2), M=mk(c), Q=mk(c * 2), burnt=mk(16))
+        self.back = mk(c * N)       # results get copied here first. nvidia moves a buffer to slow memory once the cpu reads it
         self.VV = np.zeros((W, H, 2), np.float32)
 
     def free(self):
@@ -4927,23 +4934,54 @@ class GasGPU:
         pr = self.prog[nm]
         for a, v in kw.items():
             if a in pr:
+                if isinstance(v, tuple):        # drivers may cut an array down to the part that is used
+                    ln = pr[a].array_length
+                    v = v[:ln] if ln > 1 else v[0]
                 pr[a].value = v
 
     def go(self, *names):
         gx, gy = -(-self.W // 8), -(-self.H // 8)
         for nm in names:
+            for i, q in enumerate(self.uses[nm]):
+                self.b[q].bind_to_storage_buffer(i)
             self.prog[nm].run(gx, gy)
             self.ctx.memory_barrier(self.gl.SHADER_STORAGE_BARRIER_BIT)
 
-    def bind(self):
-        for i, nm in enumerate(('n', 'nn', 'T', 'Tn', 'A', 'V', 'Vo', 'M', 'Q', 'burnt')):
-            self.b[nm].bind_to_storage_buffer(i)
+    def read(self, nm, out):
+        self.ctx.copy_buffer(self.back, self.b[nm], out.nbytes)
+        self.back.read_into(out, size=out.nbytes)
+
+    def check(self):
+        # same little scene on the cpu and on this gpu. a driver that gets it wrong is not used
+        res = []
+        for on in (0, 1):
+            sim = GasSim()
+            sim.set_edges('void')
+            q = np.zeros(sim.solid.shape, bool)
+            q[60:90, 50:80] = True
+            sim.add_gas(q, {'CH4': 1, 'O2': 2}, 3)
+            q[:] = False
+            q[100:104, 40:90] = True
+            sim.set_solid(q, G_STEEL)
+            sim.T[70:80, 60:70] = 1500
+            if on:
+                sim.gpu = self
+                sim.step_batch(8)
+                sim.gpu = None
+            else:
+                for _ in range(8):
+                    sim.step()
+            res.append((sim.n.sum(0) * sim.T / 293, sim.burn_e))
+        (a, ea), (b, eb) = res
+        off = float(np.abs(a - b).max())
+        if not off < 0.02 * float(a.max()) or not abs(ea - eb) <= 0.02 * ea + 1000:
+            raise RuntimeError(f'wrong results, off by {off:.3g} atm, burn {ea:.4g} {eb:.4g}')
+        return off
 
     def swap(self, *pairs):
         b = self.b
         for x, y in pairs:
             b[x], b[y] = b[y], b[x]
-        self.bind()
 
     def run(self, sim, idx, steps=1, full=True):
         # full = whole sim steps (edges, burning, devices), else only the flow part of one step
@@ -4972,7 +5010,6 @@ class GasGPU:
                   wind=float(sim.fan_v) if sim.tunnel else 0.0, k=0)
         for nm in self.prog:
             self.put(nm, **kw)
-        self.bind()
         for k in range(steps):
             if full and sim.tunnel:
                 sim.spin_fan()
@@ -4988,12 +5025,12 @@ class GasGPU:
             if full:
                 self.put('post', k=k)
                 self.go('post')
-        self.ctx.finish()
+        self.ctx.memory_barrier()
         out = np.empty((S, W, H), np.float32)
-        b['n'].read_into(out, size=out.nbytes)
+        self.read('n', out)
         n[idx] = out
-        b['T'].read_into(T)
-        b['V'].read_into(self.VV)
+        self.read('T', T)
+        self.read('V', self.VV)
         sim.u[:] = self.VV[:-1, :, 0]
         sim.v[:] = self.VV[:, :-1, 1]
         sim.burn_e += float(np.frombuffer(b['burnt'].read(4), np.uint32)[0])
@@ -8527,12 +8564,22 @@ class GasMode:
         self.gpu_stop()
         try:
             self.gpu = GasGPU(224 * k + 2, 152 * k + 2)
+            if not GasGPU.fine:
+                was = GW > 224
+                self.map_size(big)
+                try:
+                    off = self.gpu.check()
+                finally:
+                    self.map_size(was)
+                GasGPU.fine = True
+                log_update(f"gpu: {self.gpu.name}, {self.gpu.ctx.info.get('GL_VERSION')}, checked, off by {off:.2g} atm")
             self.gpu_note = self.gpu.name.split('/')[0][:44]
             return True
         except ImportError:
             self.gpu_note = 'needs the newest exe' if FROZEN else 'needs moderngl (pip install moderngl)'
         except Exception as err:
             log_update(f'gpu: {err!r}')
+            self.gpu_stop()
             self.gpu_note = 'no usable gpu found'
         return False
 
@@ -8597,10 +8644,19 @@ class GasMode:
         while done < self.speed:
             if use and batch and sim.can_batch():
                 k = min(8, self.speed - done)
-                sim.step_batch(k)
             else:
                 k = 1
-                sim.step()
+            try:
+                sim.step_batch(k) if use and batch and sim.can_batch() else sim.step()
+            except Exception as err:
+                if not use:
+                    raise
+                # driver reset or so: carry on with the cpu
+                log_update(f'gpu stopped: {err!r}')
+                self.gpu_stop()
+                sim.gpu, use, key = None, False, None
+                self.app.say('the gpu stopped working, back on the cpu')
+                continue
             done += k
             if time.perf_counter() - t0 > 0.022:
                 break       # slow pc: keep the frame rate, run the sim slower

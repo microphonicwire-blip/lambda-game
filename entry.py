@@ -17,7 +17,44 @@ try:
     import moderngl, glcontext  # noqa  (gpu switch in kiwi utopia, optional)
 except Exception:
     pass
-import launcher
+
+
+def test_build():
+    # logicsim-test.exe: own folder with a copy of the saves, and no updates, so it never mixes with the real game
+    import shutil
+    base = os.environ.get('APPDATA') if os.name == 'nt' else os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share')
+    base = base or os.path.expanduser('~')
+    old, new = os.path.join(base, 'logicsim'), os.path.join(base, 'logicsim-test')
+    if os.path.isdir(old) and not os.path.exists(new):
+        try:
+            shutil.copytree(old, new, ignore=shutil.ignore_patterns('code', 'jit', 'version.txt', 'whatsnew.*', '*.log'))
+        except (OSError, shutil.Error):
+            pass
+    os.environ['LOGICSIM_SAVE'] = os.path.join(new, 'save.json')
+    os.environ['LOGICSIM_TEST'] = '1'
+
+
+def selftest(path):
+    # logicsim --selftest out.txt: is everything in the exe, and does the gpu do its job
+    out = []
+    try:
+        import current
+        out.append(f'numba {numba.__version__}, moderngl {moderngl.__version__}')
+        g = current.GasGPU(226, 154)
+        out += [f"{g.ctx.info['GL_VENDOR']} | {g.name} | {g.ctx.info['GL_VERSION']}", f'gpu ok, off by {g.check():.3g} atm']
+    except Exception:
+        out.append(traceback.format_exc())
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(out) + '\n')
+
+
+import os  # noqa
+if 'test' in os.path.basename(sys.executable).lower() and getattr(sys, 'frozen', False) and 'LOGICSIM_SAVE' not in os.environ:
+    test_build()
+import launcher  # noqa
 
 if __name__ == '__main__':
-    launcher.main()
+    if '--selftest' in sys.argv[:-1]:
+        selftest(sys.argv[sys.argv.index('--selftest') + 1])
+    else:
+        launcher.main()
