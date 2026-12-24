@@ -4877,7 +4877,7 @@ class GasGPU:
         try:
             self.ctx = moderngl.create_context(standalone=True, require=430)
         except Exception:
-            self.ctx = moderngl.create_context(standalone=True, require=430, backend='egl')
+            self.ctx = moderngl.create_context(standalone=True, require=430, backend='egl', libgl='libGL.so.1', libegl='libEGL.so.1')
         self.name = str(self.ctx.info.get('GL_RENDERER', 'gpu'))
         if any(q in self.name.lower() for q in self.SOFT) and not os.environ.get('LOGICSIM_SOFTGPU'):
             self.free()

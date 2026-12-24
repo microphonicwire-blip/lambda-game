@@ -54,15 +54,18 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: |
-          export LOGICSIM_SAVE="$PWD/try/save.json"
+          # throwaway save folder. no updates, or it would swap itself for the game on main and restart
           mkdir -p try
+          export APPDATA="$PWD/try" XDG_DATA_HOME="$PWD/try" LOGICSIM_TEST=1
           exe=$(ls pk/dist/*)
           timeout 120 "$exe" --selftest self.txt || true
           cat self.txt
           grep -q "^numba .*moderngl" self.txt
           code=0; timeout 60 "$exe" --easy || code=$?
           echo "exit $code (124 = still running after a minute, good)"
-          if [ -f try/crash.log ]; then cat try/crash.log; exit 1; fi
+          find try -type f
+          if find try -name crash.log | grep -q .; then find try -name crash.log -exec cat {} +; exit 1; fi
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then [ -d try/logicsim-test ]; fi
           [ $code = 124 ]
       - uses: actions/upload-artifact@v4
         with:
