@@ -172,6 +172,149 @@ def rrect(surf, color, rect, width=0, border_radius=0, top=False):
     return rc
 
 
+class Pen:
+    # vector drawing in small coordinates: painted 6x too big, scaled down at the end so every edge is smooth
+    def __init__(self, w, h, k=1.0):
+        self.size = max(1, round(w * k)), max(1, round(h * k))
+        self.z = 6 * k
+        self.a = pygame.Surface((self.size[0] * 6, self.size[1] * 6), pygame.SRCALPHA)
+        self.a.fill((128, 128, 128, 0))
+
+    def line(self, col, w, *pts):
+        z = self.z
+        q, wd = [(x * z, y * z) for x, y in pts], max(1, round(w * z))
+        for (x0, y0), (x1, y1) in zip(q, q[1:]):
+            n = math.hypot(x1 - x0, y1 - y0) or 1
+            dx, dy = (y0 - y1) / n * wd / 2, (x1 - x0) / n * wd / 2
+            pygame.draw.polygon(self.a, col, [(x0 + dx, y0 + dy), (x1 + dx, y1 + dy), (x1 - dx, y1 - dy), (x0 - dx, y0 - dy)])
+        for c in q:
+            pygame.draw.circle(self.a, col, c, wd / 2)
+
+    def poly(self, col, *pts):
+        pygame.draw.polygon(self.a, col, [(x * self.z, y * self.z) for x, y in pts])
+
+    def circ(self, col, x, y, rad, w=0):
+        pygame.draw.circle(self.a, col, (x * self.z, y * self.z), rad * self.z, max(1, round(w * self.z)) if w else 0)
+
+    def rect(self, col, x, y, w, h, rad=0, lw=0):
+        z = self.z
+        pygame.draw.rect(self.a, col, (round(x * z), round(y * z), round(w * z), round(h * z)), max(1, round(lw * z)) if lw else 0, border_radius=round(rad * z))
+
+    def done(self):
+        return pygame.transform.smoothscale(self.a, self.size)
+
+
+def arc_pts(cx, cy, rad, a0, a1, n=14):
+    # degrees, 0 = right, clockwise
+    return [(cx + rad * math.cos(math.radians(a0 + (a1 - a0) * i / n)), cy + rad * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
+
+
+def bez(a, b, c, n=12):
+    return [((1 - t) ** 2 * a[0] + 2 * t * (1 - t) * b[0] + t * t * c[0], (1 - t) ** 2 * a[1] + 2 * t * (1 - t) * b[1] + t * t * c[1])
+            for t in (i / n for i in range(n + 1))]
+
+
+@functools.lru_cache(512)
+def glow_img(rad, color, power):
+    # soft light around things that are on
+    n = 24
+    a = pygame.Surface((n, n), pygame.SRCALPHA)
+    for x in range(n):
+        for y in range(n):
+            d = min(1.0, math.hypot(x - n / 2 + 0.5, y - n / 2 + 0.5) / (n / 2))
+            a.set_at((x, y), (*color, int(power * (1 - d) ** 2)))
+    return pygame.transform.smoothscale(a, (rad * 2, rad * 2))
+
+
+def glow(surf, color, center, rad, power=110):
+    im = glow_img(max(2, int(rad)), tuple(color), power)
+    surf.blit(im, im.get_rect(center=center))
+
+
+@functools.lru_cache(512)
+def shade_img(w, h, a, b):
+    # vertical fade from color a to b
+    im = pygame.Surface((1, 2))
+    im.set_at((0, 0), a)
+    im.set_at((0, 1), b)
+    return pygame.transform.smoothscale(im, (w, h))
+
+
+@functools.lru_cache(2048)
+def gate_img(kind, k, col, fill):
+    # the real logic symbols. two inputs: 96 x 96 with leads that run to the pins, one input: 72 x 48
+    lw = 1.7
+    if kind in ('NOT', 'BUF'):
+        q = Pen(72, 48, k)
+        q.line(col, lw, (3, 24), (24, 24))
+        q.line(col, lw, (45, 24), (69, 24))
+        q.poly(fill, (24, 15.5), (45, 24), (24, 32.5))
+        q.line(col, lw, (24, 15.5), (45, 24), (24, 32.5), (24, 15.5))
+        if kind == 'NOT':
+            q.circ(fill, 48, 24, 3.4)
+            q.circ(col, 48, 24, 3.4, 1.5)
+        return q.done()
+    q = Pen(96, 96, k)
+    base = {'NAND': 'AND', 'NOR': 'OR', 'XNOR': 'XOR'}.get(kind, kind)
+    if base == 'AND':
+        out = [(31, 32), (47, 32)] + arc_pts(47, 48, 16, -90, 90) + [(31, 64), (31, 32)]
+        xi, tip = 31, 63
+    else:
+        out = bez((29, 32), (52, 31), (66, 48)) + bez((66, 48), (52, 65), (29, 64)) + bez((29, 64), (38, 48), (29, 32))
+        xi, tip = (32 if base == 'OR' else 27), 66
+    for y0, y1 in ((24, 40), (72, 56)):
+        q.line(col, lw, (3, y0), (17, y0), (17, y1), (xi, y1))
+    q.line(col, lw, (tip, 48), (93, 48))
+    q.poly(fill, *out)
+    q.line(col, lw, *out)
+    if base == 'XOR':
+        q.line(col, lw, *bez((23, 32), (32, 48), (23, 64)))
+    if base != kind:
+        q.circ(fill, tip + 3.6, 48, 3.6)
+        q.circ(col, tip + 3.6, 48, 3.6, 1.5)
+    return q.done()
+
+
+@functools.lru_cache(1024)
+def part_img(kind, k, col, on):
+    # little pictures inside the smaller parts, 72 x 34 (the space under the header)
+    q = Pen(72, 34, k)
+    lw = 1.6
+    if kind == 'SOURCE':
+        q.line(col, lw, (36, 27), (36, 10))
+        q.line(col, lw, (30, 15), (36, 8.5), (42, 15))
+        q.line(col, lw, (28, 27), (44, 27))
+        q.line(col, lw, (36, 10), (36, 10))
+    elif kind == 'SWITCH':
+        q.rect(col, 21, 9, 30, 16, 8) if on else q.rect(col, 21, 9, 30, 16, 8, 1.5)
+        q.circ(INK if on else col, 43 if on else 29, 17, 5)
+    elif kind == 'BUTTON':
+        q.circ(col, 36, 17, 11, 1.5)
+        q.circ(col if on else (*col, 120), 36, 17, 7.5)
+    elif kind == 'GATE':
+        q.line(col, lw, (3, 10), (26, 10))
+        q.line(col, lw, (46, 10), (69, 10))
+        q.line(col, lw, (26, 10), (46, 10) if on else (43, 20))
+        q.circ(col, 26, 10, 2.6)
+        q.circ(col, 46, 10, 2.6)
+    elif kind == 'CLOCK':
+        q.line(col, lw, (18, 14), (24, 14), (24, 6), (32, 6), (32, 14), (40, 14), (40, 6), (48, 6), (48, 14), (54, 14))
+    elif kind == 'DELAY':
+        q.line((*col, 110), lw, (16, 14), (22, 14), (22, 6), (30, 6), (30, 14), (36, 14))
+        q.line(col, lw, (36, 14), (42, 14), (42, 6), (50, 6), (50, 14), (56, 14))
+    elif kind == 'EXTENDER':
+        q.line((*col, 110), lw, (16, 14), (22, 14), (22, 6), (28, 6), (28, 14))
+        q.line(col, lw, (22, 6), (50, 6), (50, 14), (56, 14))
+    elif kind in ('GAS IN', 'GAS OUT'):
+        d = 1 if kind == 'GAS IN' else 0
+        for x, y, w in ((22 if d else 32, 10, 3.6), (28 if d else 38, 7.5, 4.4), (34 if d else 44, 10.5, 3.6)):
+            q.circ(col, x, y, w)
+        x = 42 if d else 18
+        q.line(col, lw, (x, 9), (x + 9, 9))
+        q.line(col, lw, (x + 6, 6), (x + 9, 9), (x + 6, 12))
+    return q.done()
+
+
 def ink(color):
     # black or white text, whatever reads better on this color
     return INK if color[0] * 0.3 + color[1] * 0.6 + color[2] * 0.1 > 120 else TEXT
@@ -212,6 +355,26 @@ def icon_img(name, color):
     elif name == 'search':
         pygame.draw.circle(a, color, (int(8.8 * z), int(8.8 * z)), int(4.6 * z), int(1.4 * z))
         L(1.5, (12.4, 12.4), (15.6, 15.6))
+    elif name == 'brush':
+        L(2.2, (15.5, 4.5), (9.5, 10.5))
+        P((8, 9.5), (10.8, 12.2), (8.5, 15), (3.8, 16.2), (5.2, 12))
+    elif name == 'line':
+        L(1.6, (4.5, 15.5), (15.5, 4.5))
+        for c in ((4.5, 15.5), (15.5, 4.5)):
+            pygame.draw.circle(a, color, (c[0] * z, c[1] * z), 2.3 * z)
+    elif name == 'rect':
+        pygame.draw.rect(a, color, (3.5 * z, 5 * z, 13 * z, 10 * z), int(1.6 * z), border_radius=z)
+    elif name == 'fill':
+        P((4, 10), (10, 4), (16, 10), (10, 16))
+        L(1.5, (10, 4), (7.5, 1.8))
+        P((17.2, 11.5), (19, 15), (17.2, 16.6), (15.4, 15))
+    elif name == 'erase':
+        P((7, 15.5), (3.2, 11.7), (11.2, 3.7), (16.3, 8.8), (9.6, 15.5))
+        pygame.draw.line(a, (0, 0, 0, 0), (7.2 * z, 7.4 * z), (12.6 * z, 12.8 * z), int(1.3 * z))
+        L(1.4, (5, 16.6), (16.5, 16.6))
+    elif name == 'select':
+        for x0, y0, dx, dy in ((4, 4, 1, 1), (16, 4, -1, 1), (4, 16, 1, -1), (16, 16, -1, -1)):
+            L(1.6, (x0 + 4 * dx, y0), (x0, y0), (x0, y0 + 4 * dy))
     elif name in ('left', 'right'):
         L(1.7, *[(x if name == 'right' else 20 - x, y) for x, y in ((7.5, 5), (12.5, 10), (7.5, 15))])
     elif name in ('open', 'shut'):
@@ -245,6 +408,7 @@ CHECK_FILE = 'check.txt'        # signature of current.py
 AUTHOR = 'Max, Keaton Technologies'
 _CR_A = 'logic sandbox by Max, Keaton Technologies'
 _CR_B = 'Max, Keaton Technologies'
+BRAND = 'PolarityC'         # the name people see. the three above only feed the check in guard.py, which older exes have built in
 
 
 def local_path(path):
@@ -390,9 +554,6 @@ PAL_CATS = [('INPUT', ['SOURCE', 'SWITCH', 'BUTTON', 'CLOCK', 'GAS IN']),
             ('OTHER', ['LABEL'])]
 PAL_NICE = {'7SEG': '7-segment', 'GAS IN': 'Gas in', 'GAS OUT': 'Gas out', 'SR LATCH': 'SR latch',
             'NV LATCH': 'NV latch', 'PIN': 'Chip pin', 'GATE': 'Pass gate'}
-ICON_TXT = {'SOURCE': 'ON', 'CLOCK': 'CLK', 'GAS IN': 'GAS', 'GAS OUT': 'GAS', 'LAMP': '', 'GATE': 'GATE',
-            'SR LATCH': 'SR', 'NV LATCH': 'NV', 'TOGGLE': 'T', 'DELAY': 'DLY', 'EXTENDER': 'EXT',
-            'LABEL': 'Aa'}
 S_ALIAS = {'BTN': 'BUTTON', 'SW': 'SWITCH', 'LED': 'LAMP', 'SEG': '7SEG', 'CLK': 'CLOCK'}
 HELP2 = [('enter', 'compile / build'), ('drag from panel', 'add a part'), ('pin to pin', 'draw a wire'),
          ('drag background', 'box select'), ('ctrl+click', 'add to selection'), ('ctrl+c x v a', 'copy cut paste all'),
@@ -419,7 +580,6 @@ DEFAULT_DESC = {'AND': 'both high', 'OR': 'any high', 'NAND': 'not both', 'NOR':
                 'TOGGLE': 'flips each pulse'}
 IND_KINDS = ('LAMP', 'DISPLAY', 'TOUCH', '7SEG')
 SCOPE_LEN = 160
-WIDGET_KINDS = ('SWITCH', 'BUTTON')     # these draw a little control in the body
 
 
 def cat_color(kind):
@@ -630,7 +790,7 @@ def locked_screen(surf):
     surf.fill((12, 12, 18))
     f = font('sansb', 22)
     for i, t in enumerate(['this copy has been changed', 'it is not an official logic sandbox build',
-                           'get the real one from Max, Keaton Technologies']):
+                           'get the real one from ' + BRAND]):
         r = f.render(t, True, (230, 90, 90) if i == 0 else (200, 205, 220))
         surf.blit(r, r.get_rect(center=(surf.get_width() // 2, surf.get_height() // 2 - 30 + i * 34)))
     pygame.display.flip()
@@ -1322,11 +1482,11 @@ class Editor:
         elif self.cy >= self.scroll + vis:
             self.scroll = self.cy - vis + 1
         self.scroll = max(0, min(max(0, len(self.lines) - vis), self.scroll))
-        rrect(surf, col['bg'], rect, border_radius=6)
+        rrect(surf, col['bg'], rect, border_radius=3)
         old = surf.get_clip()
         surf.set_clip(rect.inflate(-2, -2).clip(old))
         gx = rect.x + self.gutter
-        rrect(surf, col['gut'], (rect.x, rect.y, self.gutter, rect.h), border_radius=6)
+        rrect(surf, col['gut'], (rect.x, rect.y, self.gutter, rect.h), border_radius=3)
         sel = self.sel_range()
         for r in range(self.scroll, min(len(self.lines), self.scroll + vis + 1)):
             y = rect.y + 4 + (r - self.scroll) * self.LH
@@ -1697,7 +1857,7 @@ class Compiled:
 # ---------------------------------------------------------------- app
 class App:
     def __init__(self):
-        self.gas_opts = dict(vol=0.7, mute=0, smoke=1, gpu=0, big=0)      # kiwi utopia settings
+        self.gas_opts = dict(vol=0.7, mute=0, smoke=1, gpu=0, big=0, outline=0)      # kiwi utopia settings
         self.parts = []
         self.wires = []     # (partA, pinA, partB, pinB)
         self.drag = None
@@ -2408,7 +2568,7 @@ class App:
     def save(self):
         idx = {p.uid: i for i, p in enumerate(self.parts)}
         data = dict(
-            version=2, made_by=AUTHOR, rate=self.rate,
+            version=2, made_by=BRAND, rate=self.rate,
             view=[CAMX, CAMY, ZOOM], script=self.ed.text(), dock=self.dock_open, dock_h=self.dock_h,
             gas=self.gas_opts,
             parts=[self.part_to_dict(p) for p in self.parts],
@@ -2557,17 +2717,17 @@ class App:
         dim.fill((*DIM, 150))
         surf.blit(dim, (0, 0))
         box, field, ok, cancel = self.namebox_rects(W, H)
-        rrect(surf, PANEL, box, border_radius=8)
-        rrect(surf, PART_LINE, box, 1, border_radius=8)
+        rrect(surf, PANEL, box, border_radius=4)
+        rrect(surf, PART_LINE, box, 1, border_radius=4)
         self.label(surf, 'Name your chip', TEXT, (box.centerx, box.y + 26), f=self.ui_h)
-        rrect(surf, BG, field, border_radius=6)
-        rrect(surf, SEL, field, 1, border_radius=6)
+        rrect(surf, BG, field, border_radius=3)
+        rrect(surf, SEL, field, 1, border_radius=3)
         caret = '_' if (pygame.time.get_ticks() // 400) % 2 == 0 else ' '
         t = self.font.render(self.font.tail(nb['text'] + caret, field.w - 20), True, SEL if nb['fresh'] else TEXT)
         surf.blit(t, (field.x + 10, field.centery - t.get_height() // 2))
         mp = pygame.mouse.get_pos()
         for r, lab, hot in ((cancel, 'Cancel', False), (ok, 'Save', True)):
-            rrect(surf, ON if hot else CARD_HI if r.collidepoint(mp) else CARD, r, border_radius=6)
+            rrect(surf, ON if hot else CARD_HI if r.collidepoint(mp) else CARD, r, border_radius=3)
             self.label(surf, lab, INK if hot else TEXT, r.center, r.w - 12, self.ui_b)
 
     def write_chip(self, p, name):
@@ -2576,7 +2736,7 @@ class App:
         d['name'] = name
         p.label = name
         self.dirty = True
-        d['made_by'] = AUTHOR
+        d['made_by'] = BRAND
         try:
             os.makedirs(self.chips_dir(), exist_ok=True)
             tmp = os.path.join(self.chips_dir(), safe + '.tmp')
@@ -3233,8 +3393,8 @@ class App:
         lh = f.get_linesize()
         tr = pygame.Rect(0, 0, max(t.get_width() for t in ts) + 28 if ts else 0, len(ts) * lh + 16)
         tr.midtop = (cx, y)
-        rrect(surf, PANEL, tr, border_radius=6)
-        rrect(surf, PART_LINE, tr, 1, border_radius=6)
+        rrect(surf, PANEL, tr, border_radius=3)
+        rrect(surf, PART_LINE, tr, 1, border_radius=3)
         for i, t in enumerate(ts):
             surf.blit(t, t.get_rect(midtop=(cx, tr.y + 8 + i * lh)))
 
@@ -3285,6 +3445,7 @@ class App:
         x0, y0 = r.x + sc(34), r.y + hdr + sc(10)
         segs = self.seg_rects(x0, y0, sc(68), r.h - hdr - sc(10) - sc(28), sc(9))
         color = p.rgb or SEG_DEFAULT
+        rrect(surf, (8, 8, 9), (x0 - sc(8), y0 - sc(6), sc(84), r.h - hdr - sc(26)), border_radius=max(2, sc(2)))
         for i, rect in enumerate(segs):
             pygame.draw.rect(surf, color if p.seg_glow[i] > 0 else SEG_OFF, rect)
 
@@ -3349,61 +3510,78 @@ class App:
             return
         hdrh = sc(HDR)
         tiny, desc = font('monob', zpx(11)), font('mono', zpx(11))      # text grows and shrinks with the part
-        rad = max(2, sc(4))
+        rad = max(2, sc(2))
         if k in ('DISPLAY', 'TOUCH'):
             rrect(surf, p.rgb if p.glow > 0 and p.rgb else PART_BG, r, border_radius=rad)
             rrect(surf, SEL if editing else (ON if p.flash > 0 else PART_LINE), r, 1, border_radius=rad)
         else:
-            body = PART_BG
-            if k == 'LAMP' and p.glow > 0:
-                body = LAMP_ON
-            elif k == 'SOURCE' or (k == 'SWITCH' and p.on) or (k == 'BUTTON' and p.flash > 0) \
-                    or (k in ('CLOCK', 'SR LATCH', 'NV LATCH', 'GATE') and (p.out and (k != 'GATE' or p.drive))):
-                body = ACTIVE
-            rrect(surf, body, r, border_radius=rad)
+            lit = (k == 'LAMP' and p.glow > 0) or k == 'SOURCE' or (k == 'SWITCH' and p.on) or (k == 'BUTTON' and p.flash > 0) \
+                or (k in ('CLOCK', 'SR LATCH', 'NV LATCH', 'GATE', 'TOGGLE') and (p.out and (k != 'GATE' or p.drive))) \
+                or (k in GATE_CODE and p.out)
+            lit = bool(lit) and not ICON_MODE
+            if k == 'LAMP' and lit:
+                glow(surf, LAMP_ON, (r.centerx, r.y + hdrh + (r.h - hdrh) // 2), r.w * 1.25, 120)
+            surf.blit(shade_img(r.w, r.h, (36, 36, 40) if lit else (29, 29, 32), (20, 20, 22)), r)
             hdr = pygame.Rect(r.x, r.y, r.w, hdrh)
-            rrect(surf, cat_color(k), hdr, border_radius=rad, top=True)
+            pygame.draw.rect(surf, (46, 46, 50), hdr)
+            pygame.draw.rect(surf, cat_color(k), (r.x, r.y, sc(4, 2), hdrh))      # shade = kind of part
             if txt:
                 text = self.label_text(p)
                 if text.strip():
-                    t = tiny.fit(text, SHORT if editing and self.edit_fresh else ink(cat_color(k)), r.w - sc(6), 0.6)
-                    surf.set_clip(hdr.inflate(-4, 0))
-                    surf.blit(t, t.get_rect(center=hdr.center))
-                    surf.set_clip(None)
-            rrect(surf, SEL if editing else PART_LINE, r, 1, border_radius=rad)
+                    dx = sc(9) if k == 'GATE' else 0       # its third pin sits on the header
+                    t = tiny.fit(text, SEL if editing and self.edit_fresh else TEXT, r.w - sc(12) - 2 * dx, 0.6)
+                    surf.blit(t, t.get_rect(center=(hdr.centerx + sc(2) + dx, hdr.centery)))
+            rrect(surf, SEL if editing else (150, 150, 156) if lit else PART_LINE, r, 1, border_radius=rad)
             cx, cy = r.centerx, r.y + hdrh + (r.h - hdrh) // 2
-            if k in DESC_KINDS and txt:
-                text = self.desc_text(p)
-                widget = k in WIDGET_KINDS
-                if text.strip():
-                    if widget:
-                        cy = r.bottom - sc(10)
-                    room = r.bottom - (sc(18) if widget else sc(4)) - (r.y + hdrh + 3)
-                    lh = sc(12)
-                    lines = wrap(desc, text, r.w - sc(10))[:max(0, room // lh)]
-                    col = SEL if p is self.editing and self.edit_fresh else (96, 88, 66) if body == LAMP_ON else TEXT_DIM
-                    surf.set_clip(pygame.Rect(r.x + 2, r.y + hdrh, r.w - 4, r.h - hdrh - 1))
-                    for li, line in enumerate(lines):
-                        t = desc.fit(line, col, r.w - sc(10))
-                        surf.blit(t, t.get_rect(midtop=(r.centerx, r.y + hdrh + sc(2) + li * lh)))
-                    surf.set_clip(None)
-            if k == 'SWITCH':
-                track = pygame.Rect(cx - sc(12), cy - sc(5), sc(24), sc(10))
-                rrect(surf, TEXT_DIM, track, 1, border_radius=sc(5))
-                kx = track.right - sc(10) if p.on else track.x + sc(2)
-                rrect(surf, ON if p.on else TEXT_DIM, (kx, track.y + sc(2), sc(8), sc(6)), border_radius=sc(3))
-            elif k == 'BUTTON':
-                b = pygame.Rect(cx - sc(10), cy - sc(5), sc(20), sc(10))
-                rrect(surf, ON if p.flash > 0 else PART_BG, b, border_radius=sc(4))
-                rrect(surf, TEXT_DIM, b, 1, border_radius=sc(4))
-            elif k in ('GAS IN', 'GAS OUT') and txt:
-                t = tiny.fit(f'link {p.pidx + 1}', TEXT_DIM, r.w - sc(12))
-                surf.blit(t, t.get_rect(center=(cx, cy)))
-            elif k in ('CLOCK', 'DELAY', 'EXTENDER') and txt:
-                n = (PERIODS if k == 'CLOCK' else DPER)[p.pidx]
-                t = tiny.fit(f'{n} ticks', TEXT_DIM, r.w - sc(12))
-                surf.blit(t, t.get_rect(center=(cx, cy)))
-            elif k == 'PIN':
+            col = ON if lit else (150, 150, 156)
+            # a picture of what it does. a description you wrote yourself goes with it, or in its place if there's no room
+            own = p.desc is not None or (k == 'SWITCH' and (p.desc_on if p.on else p.desc_off) is not None) or (editing and self.edit_field == 'desc')
+            text = self.desc_text(p) if k in DESC_KINDS and txt and own else ''
+            two, one = k in GATE_CODE and k not in ('NOT', 'BUF'), k in ('NOT', 'BUF')
+            if two or one:
+                im = gate_img(k, ZOOM, col, (24, 24, 26))
+                surf.blit(im, im.get_rect(center=r.center))
+            elif k == 'LAMP':
+                q = max(3, sc(8 if text.strip() else 12))
+                cy = r.bottom - q - sc(3) if text.strip() else cy
+                disc(surf, LAMP_ON if lit else (40, 40, 43), (cx, cy), q)
+                disc(surf, (255, 255, 255) if lit else (104, 104, 110), (cx, cy), q, max(1, sc(1.5)))
+                if q > 5:
+                    disc(surf, (255, 255, 255) if lit else (120, 120, 126), (cx - q // 3, cy - q // 3), max(1, q // 5))
+            elif k in ('SR LATCH', 'NV LATCH') or (k == 'TOGGLE' and not text.strip()):
+                b = pygame.Rect(0, 0, sc(26 if k != 'TOGGLE' else 20), sc(26 if k != 'TOGGLE' else 20))
+                b.center = (cx, r.y + r.h // 2 if k != 'TOGGLE' else cy)
+                rrect(surf, ON if lit else BG, b, border_radius=rad)
+                rrect(surf, col, b, 1, border_radius=rad)
+                if k == 'NV LATCH':
+                    rrect(surf, col, b.inflate(sc(6), sc(6)), 1, border_radius=rad)       # second frame = remembers
+                if b.w > 9:
+                    t = font('monob', zpx(15 if k != 'TOGGLE' else 13)).render('1' if p.out and not ICON_MODE else '0', True, INK if lit else col)
+                    surf.blit(t, t.get_rect(center=b.center))
+                if txt:
+                    for nm, i in (('S', 0), ('R', 1), ('Q', 2)) if k != 'TOGGLE' else (('T', 0), ('Q', 1)):
+                        q = p.pin_pos(i)
+                        t = tiny.render(nm, True, TEXT_DIM)
+                        surf.blit(t, t.get_rect(center=(q[0] + sc(12) * (1 if i < len(p.d['pins']) - 1 else -1), q[1])))
+            elif k in ('SOURCE', 'SWITCH', 'BUTTON', 'GATE', 'CLOCK', 'DELAY', 'EXTENDER', 'GAS IN', 'GAS OUT') and not (text.strip() and k in ('SOURCE', 'GATE')):
+                im = part_img(k, ZOOM * (0.62 if text.strip() else 1), col, lit)
+                y = r.bottom - im.get_height() if text.strip() else r.y + hdrh
+                surf.blit(im, im.get_rect(midtop=(cx, y)))
+                if txt and k not in ('SOURCE', 'SWITCH', 'BUTTON', 'GATE'):
+                    n = f'link {p.pidx + 1}' if k.startswith('GAS') else f"{(PERIODS if k == 'CLOCK' else DPER)[p.pidx]} ticks"
+                    t = tiny.fit(n, TEXT_DIM, r.w - sc(12))
+                    surf.blit(t, t.get_rect(center=(cx, r.bottom - sc(9))))
+            if text.strip():
+                lh = sc(12)
+                if two or one or k in ('SWITCH', 'BUTTON', 'LAMP', 'SR LATCH', 'NV LATCH'):
+                    lines = [text]
+                else:
+                    lines = wrap(desc, text, r.w - sc(10))[:max(1, (r.h - hdrh - sc(4)) // lh)]
+                y = r.bottom - sc(15) if two or one or 'LATCH' in k else r.y + hdrh + sc(2)
+                for li, line in enumerate(lines):
+                    t = desc.fit(line, SEL if editing and self.edit_fresh else TEXT_DIM, r.w - sc(8 if r.h > sc(60) else 15), 0.7)
+                    surf.blit(t, t.get_rect(midtop=(cx, y + li * lh)))
+            if k == 'PIN':
                 a = sc(7)       # little arrow, signals always go left to right through a pin
                 pygame.draw.polygon(surf, ON if p.on else TEXT_DIM,
                                     [(cx - a, cy - a), (cx + a, cy), (cx - a, cy + a)])
@@ -3411,7 +3589,14 @@ class App:
                 self.draw_7seg(surf, p, r)
             elif k == 'SCOPE':
                 scr = pygame.Rect(r.x + 4, r.y + hdrh + 3, r.w - 8, r.h - hdrh - 7)
-                pygame.draw.rect(surf, BG, scr)
+                pygame.draw.rect(surf, (6, 6, 7), scr)
+                if not ICON_MODE:
+                    for i in range(1, 8):
+                        x_ = scr.x + scr.w * i // 8
+                        pygame.draw.line(surf, (26, 26, 28), (x_, scr.y), (x_, scr.bottom - 1))
+                    for i in range(1, 4):
+                        y_ = scr.y + scr.h * i // 4
+                        pygame.draw.line(surf, (26, 26, 28), (scr.x, y_), (scr.right - 1, y_))
                 tr = p.trace
                 if tr is not None and len(tr) > 1 and scr.h > 6:
                     n_ = len(tr)
@@ -3424,7 +3609,8 @@ class App:
                             pts.append((x_, last))
                         pts.append((x_, y_))
                         last = y_
-                    pygame.draw.lines(surf, ON if tr[-1] else TEXT_DIM, False, pts, 1)
+                    pygame.draw.lines(surf, (70, 70, 75), False, pts, 3)
+                    pygame.draw.lines(surf, ON, False, pts, 1)
                 pygame.draw.rect(surf, PANEL_LINE, scr, 1)
             elif k == 'CHIP' and p.inds:
                 self.draw_chip_body(surf, p, r, hdrh)
@@ -3433,8 +3619,21 @@ class App:
         o, i_ = (sc(7, 3), sc(3, 2)) if small else (sc(9, 4), sc(5, 2))
         for i in range(len(p.d['pins'])):
             q = p.pin_pos(i)
-            disc(surf, BG, q, o // 2 + 1)
-            disc(surf, pcol(p, i), q, max(2, i_ // 2 + 1))
+            c_ = pcol(p, i)
+            if small:
+                disc(surf, BG, q, o // 2 + 1)
+            else:
+                dx = p.d['pins'][i][0]
+                side = dx in (0, p.d['w'])
+                pad = pygame.Rect(0, 0, sc(11, 4) if side else sc(7, 3), sc(7, 3) if side else sc(11, 4))
+                pad.center = q
+                pygame.draw.rect(surf, BG, pad.inflate(2, 2))
+                pygame.draw.rect(surf, (98, 98, 104), pad)
+                pygame.draw.line(surf, (150, 150, 156), pad.topleft, (pad.right - 1, pad.y))
+                if c_ == ON and not ICON_MODE:
+                    glow(surf, (255, 255, 255), q, sc(13, 5), 120)
+                disc(surf, BG, q, i_ // 2 + 2 if ZOOM > 0.6 else 1)
+            disc(surf, c_, q, max(1 if ZOOM < 0.6 else 2, i_ // 2 + 1))
             if not txt:
                 continue
             if k == '7SEG':
@@ -3536,7 +3735,7 @@ class App:
             finally:
                 ICON_MODE = False
                 CAMX, CAMY, ZOOM, VX0, VY0 = keep
-            tx = ICON_TXT.get(k, k if k in GATES else '')
+            tx = 'Aa' if k == 'LABEL' else ''
             if k.startswith('CHIP: '):
                 tx = ''
             if tx:
@@ -3902,7 +4101,7 @@ class App:
             fill = SHORT if self.running else ON
             if hov:
                 fill = tuple(int(c * 0.86) for c in fill)
-            rrect(surf, fill, r, border_radius=6)
+            rrect(surf, fill, r, border_radius=3)
             t = self.ui_b.fit(label, INK, r.w - 42)
             x = r.centerx - (t.get_width() + 20) // 2
             self.draw_icon(surf, 'stop' if self.running else 'play', pygame.Rect(x - 3, r.y, 20, r.h), INK)
@@ -3914,9 +4113,9 @@ class App:
             return
         on = active or kind == 'seg_on'
         if on or hov:
-            rrect(surf, ACTIVE if on else CARD_HI, r, border_radius=5)
+            rrect(surf, ACTIVE if on else CARD_HI, r, border_radius=3)
         if kind == 'toggle' and not on:
-            rrect(surf, PANEL_LINE, r, 1, border_radius=5)
+            rrect(surf, PANEL_LINE, r, 1, border_radius=3)
         col = TEXT if on or hov or (icon and not label) else TEXT_DIM
         if icon:
             self.draw_icon(surf, icon, pygame.Rect(r.x + 4, r.y, 24, r.h) if label else r, col)
@@ -3929,7 +4128,7 @@ class App:
         for a, b in (('noop', 'gas'), ('tab_circuit', 'noop'), ('rate-', 'rate+'), ('speed-', 'speed+')):
             u = [q for q, act, _, kd in btns if act in (a, b) and (kd.startswith('seg') or kd in ('minus', 'plus'))]
             if len(u) == 2:
-                rrect(surf, CARD, u[0].union(u[1]).inflate(4, 4) if a in ('noop', 'tab_circuit') else u[0].union(u[1]), border_radius=7)
+                rrect(surf, CARD, u[0].union(u[1]).inflate(4, 4) if a in ('noop', 'tab_circuit') else u[0].union(u[1]), border_radius=4)
 
     def draw_status(self, surf, rc, left, right):
         # thin line of facts under the workspace. left and right: [(text, color)]
@@ -3985,8 +4184,8 @@ class App:
         t = self.ui_h.render('Parts', True, TEXT)
         surf.blit(t, (rp.x + 14, rp.y + 8))
         search, area = self.pal_geom(lay)
-        rrect(surf, BG, search, border_radius=6)
-        rrect(surf, ON if self.search_focus else PANEL_LINE, search, 1, border_radius=6)
+        rrect(surf, BG, search, border_radius=3)
+        rrect(surf, ON if self.search_focus else PANEL_LINE, search, 1, border_radius=3)
         if self.search or self.search_focus:
             s = self.ui.render(self.ui.tail(self.search, search.w - 42) + ('|' if self.search_focus and (pygame.time.get_ticks() // 450) % 2 == 0 else ''), True, TEXT)
         else:
@@ -4008,8 +4207,8 @@ class App:
                 n = self.ui_s.render(str(row['n']), True, col)
                 if row['cat'] == 'CHIPS':
                     b = pygame.Rect(r.right - 74, r.y + 2, 74, r.h - 4)
-                    rrect(surf, CARD_HI if b.collidepoint(mp) else CARD, b, border_radius=5)
-                    rrect(surf, PANEL_LINE, b, 1, border_radius=5)
+                    rrect(surf, CARD_HI if b.collidepoint(mp) else CARD, b, border_radius=3)
+                    rrect(surf, PANEL_LINE, b, 1, border_radius=3)
                     s2 = self.ui_s.fit('save chip', TEXT, b.w - 10)
                     surf.blit(s2, s2.get_rect(center=b.center))
                     surf.blit(n, (b.x - n.get_width() - 8, r.centery - n.get_height() // 2))
@@ -4017,9 +4216,9 @@ class App:
                     surf.blit(n, (r.right - n.get_width() - 4, r.centery - n.get_height() // 2))
                 continue
             hov = r.collidepoint(mp) and area.collidepoint(mp)
-            rrect(surf, CARD_HI if hov else CARD, r, border_radius=6)
+            rrect(surf, CARD_HI if hov else CARD, r, border_radius=3)
             if hov:
-                rrect(surf, PART_LINE, r, 1, border_radius=6)
+                rrect(surf, PART_LINE, r, 1, border_radius=3)
             ic = self.part_icon(row['kind'], r.w - 8, 54)
             surf.blit(ic, (r.x + 4, r.y + 4))
             nm = self.nice(row['kind'])
@@ -4030,7 +4229,7 @@ class App:
             th = max(24, int(area.h * area.h / total))
             ty = area.y + int((area.h - th) * self.pal_scroll / max(1, total - area.h))
             rrect(surf, PANEL_LINE, (rp.right - 5, ty, 3, th), border_radius=2)
-        ct = self.ui_s.fit(_CR_A, TEXT_DIM, rp.w - 28, 0.6)
+        ct = self.ui_s.fit(BRAND, TEXT_DIM, rp.w - 28, 0.6)
         surf.blit(ct, (rp.x + 14, rp.bottom - 20))
 
     def draw_dock(self, surf, lay, mp):
@@ -4054,21 +4253,21 @@ class App:
                 fill = ON if not self.runner.active else SEL
                 if r.collidepoint(mp):
                     fill = tuple(int(c * 0.86) for c in fill)
-                rrect(surf, fill, r, border_radius=6)
+                rrect(surf, fill, r, border_radius=3)
                 self.draw_icon(surf, 'play', pygame.Rect(r.x + 4, r.y, 24, r.h), INK)
                 s = self.ui_b.fit('Restart' if self.runner.active else lab, INK, r.w - 38)
                 surf.blit(s, s.get_rect(midleft=(r.x + 30, r.centery)))
             else:
-                rrect(surf, CARD_HI if r.collidepoint(mp) else CARD, r, border_radius=6)
-                rrect(surf, PANEL_LINE, r, 1, border_radius=6)
+                rrect(surf, CARD_HI if r.collidepoint(mp) else CARD, r, border_radius=3)
+                rrect(surf, PANEL_LINE, r, 1, border_radius=3)
                 s = self.ui.fit(lab, TEXT, r.w - 12)
                 surf.blit(s, s.get_rect(center=r.center))
         if self.dock_tab == 'SCRIPT':
             self.ed.font = self.edf
             self.ed.draw(surf, edr, self.ed_colors())
-            rrect(surf, PANEL_LINE, edr, 1, border_radius=6)
-            rrect(surf, BG, lg, border_radius=6)
-            rrect(surf, PANEL_LINE, lg, 1, border_radius=6)
+            rrect(surf, PANEL_LINE, edr, 1, border_radius=3)
+            rrect(surf, BG, lg, border_radius=3)
+            rrect(surf, PANEL_LINE, lg, 1, border_radius=3)
             old = surf.get_clip()
             surf.set_clip(lg.inflate(-2, -2).clip(old))
             lines = self.log_lines(lg.w)
@@ -4098,8 +4297,8 @@ class App:
                 if r.bottom < body.y or r.y > body.bottom:
                     continue
                 hov = r.collidepoint(mp)
-                rrect(surf, CARD_HI if hov else CARD, r, border_radius=6)
-                rrect(surf, PART_LINE if hov else PANEL_LINE, r, 1, border_radius=6)
+                rrect(surf, CARD_HI if hov else CARD, r, border_radius=3)
+                rrect(surf, PART_LINE if hov else PANEL_LINE, r, 1, border_radius=3)
                 s = self.ui_s.fit(t, TEXT, r.w - 12)
                 surf.blit(s, s.get_rect(center=r.center))
             surf.set_clip(old)
@@ -4111,8 +4310,8 @@ class App:
         surf.blit(dim, (0, 0))
         box = pygame.Rect(0, 0, min(W - 40, 860), min(H - 40, 590))
         box.center = (W // 2, H // 2)
-        rrect(surf, PANEL, box, border_radius=8)
-        rrect(surf, PART_LINE, box, 1, border_radius=8)
+        rrect(surf, PANEL, box, border_radius=4)
+        rrect(surf, PART_LINE, box, 1, border_radius=4)
         half = box.w // 2
         s = self.ui_h.render('Controls', True, TEXT)
         surf.blit(s, (box.x + 24, box.y + 18))
@@ -4145,6 +4344,7 @@ class App:
             return self.net_color(drv.get(find(k_(p, i))))
 
         # wires
+        hot = []
         for wi, (pa, ia, pb, ib) in enumerate(self.wires):
             pts = self.wire_screen(self.wires[wi])
             s = drv.get(self.wsrc[wi]) if wi < len(self.wsrc) else None
@@ -4152,7 +4352,19 @@ class App:
             if len(s or ()) < 2:
                 color = self.tint(self.wires[wi], 'float' if not s else ('on' if 1 in s else 'off'))
             w = 1 if not s else (2 if s == {0} else 3)
+            if w == 3 and ZOOM >= 0.5:
+                draw_wire(surf, pts, tuple(int(c * 0.2) for c in color), 7)
+                hot.append(pts)
             draw_wire(surf, pts, color, w)
+        if self.running and len(hot) < 200:
+            for pts in hot:
+                n = poly_len(pts)
+                d = self.anim * 90 % 80
+                while d < n:
+                    q = point_at(pts, d)
+                    if work.collidepoint(q):
+                        disc(surf, (255, 255, 255), q, 3)
+                    d += 80
 
         if self.drag and self.drag['kind'] == 'wire':
             pa, ia = self.drag['a']
@@ -4164,7 +4376,7 @@ class App:
                 self.draw_part(surf, p, pcol)
 
         for p in self.sel:
-            rrect(surf, SEL, p.rect().inflate(6, 6), 2, border_radius=max(4, sc(5)))
+            rrect(surf, SEL, p.rect().inflate(6, 6), 2, border_radius=max(2, sc(3)))
 
         # red tint on dragged parts that are over something (can't be placed there)
         d = self.drag
@@ -4201,8 +4413,8 @@ class App:
                     x = mp[0] - w - 6
                 if y + h > H:
                     y = mp[1] - h - 6
-                rrect(surf, PANEL, (x, y, w, h), border_radius=5)
-                rrect(surf, PART_LINE, (x, y, w, h), 1, border_radius=5)
+                rrect(surf, PANEL, (x, y, w, h), border_radius=3)
+                rrect(surf, PART_LINE, (x, y, w, h), 1, border_radius=3)
                 surf.blit(t, (x + 5, y + 3))
 
         if self.toast[0] and time.time() < self.toast[1]:
@@ -4219,8 +4431,8 @@ class App:
             dim.fill((*DIM, 170))
             surf.blit(dim, (0, 0))
             box, btn = self.modal_rects(W, H)
-            rrect(surf, PANEL, box, border_radius=8)
-            rrect(surf, PANEL_LINE, box, 1, border_radius=8)
+            rrect(surf, PANEL, box, border_radius=4)
+            rrect(surf, PANEL_LINE, box, 1, border_radius=4)
             self.label(surf, 'Updating' if u.state == 'installing' else 'Updated' if u.news else 'Update', TEXT, (box.centerx, box.y + 26), f=self.ui_h)
             if u.state == 'installing':
                 self.label(surf, 'getting the new version...', TEXT, (box.centerx, box.centery), box.w - 40, self.ui)
@@ -4242,7 +4454,7 @@ class App:
                 for i, line in enumerate(wrap(self.font, u.message, box.w - 40)[:2]):
                     self.label(surf, line, TEXT_DIM, (box.centerx, box.y + 96 + i * 20), box.w - 40, self.ui)
             if u.state != 'installing':
-                rrect(surf, ON, btn, border_radius=6)
+                rrect(surf, ON, btn, border_radius=3)
                 self.label(surf, 'OK', INK, btn.center, f=self.ui_b)
 
 
@@ -4352,8 +4564,8 @@ G_DIRS = [(1, 0), (0, 1), (-1, 0), (0, -1)]
 G_DIR_NAMES = ['right', 'down', 'left', 'up']
 G_SENSE_RANGE = 5
 G_VALVE_OPEN = (70, 200, 100)
-G_BLOCK_COLOR, G_BLOCK_EDGE = (178, 130, 86), (120, 84, 52)
-G_METAL_COLOR, G_METAL_EDGE = (138, 152, 172), (82, 94, 114)
+G_BLOCK_COLOR, G_BLOCK_EDGE = (124, 124, 129), (178, 178, 184)
+G_METAL_COLOR, G_METAL_EDGE = (84, 106, 140), (150, 174, 210)
 # atmosphere + wind tunnel
 G_ATM_MIN, G_ATM_MAX = 0.001, 10.0      # atm
 G_MACH_MAX = 1.6
@@ -8279,7 +8491,7 @@ class GasSim:
             sens = np.array([[x, y, G_SENSOR_KINDS.index(v['type']), v['dir'], v['level']]
                              for (x, y), v in self.sensors.items()], np.int32).reshape(-1, 5)
             np.savez_compressed(f, n=self.n, T=self.T, kind=self.kind, strength=self.strength,
-                                made_by=np.array(AUTHOR), bodies=bodies, open=np.array(self.open), void=np.array(self.void),
+                                made_by=np.array(BRAND), bodies=bodies, open=np.array(self.open), void=np.array(self.void),
                                 tunnel=np.array(self.tunnel), atm=np.array(self.atm), mach=np.array(self.mach),
                                 metal=np.array([bool(b.get('metal')) for b in self.bodies], bool),
                                 probes=np.array(list(self.probes), np.int32).reshape(-1, 2), gravity=np.array(self.gravity),
@@ -9046,7 +9258,7 @@ class GasMode:
             rows.append(('slide', nm, pygame.Rect(x + 14, y + 22, w - 28, 14)))
             y += 48
         bx = x + 10
-        for nm, bw in ([('smoke', 74)] if self.sim.tunnel else []) + [('gpu', 60)] + ([('big', 90)] if self.gpu else []):
+        for nm, bw in ([('smoke', 70)] if self.sim.tunnel else []) + [('outline', 74), ('gpu', 54)] + ([('big', 80)] if self.gpu else []):
             rows.append(('btn', nm, pygame.Rect(bx, y, bw, 26)))
             bx += bw + 6
         y += 34
@@ -9133,8 +9345,8 @@ class GasMode:
     def draw_world(self, surf):
         app, mp = self.app, pygame.mouse.get_pos()
         rows = self.world_rows()
-        rrect(surf, PANEL, self.world_rc, border_radius=8)
-        rrect(surf, PART_LINE, self.world_rc, 1, border_radius=8)
+        rrect(surf, PANEL, self.world_rc, border_radius=4)
+        rrect(surf, PART_LINE, self.world_rc, 1, border_radius=4)
         for kd, nm, rc in rows:
             if kd == 'edge':
                 app.draw_btn(surf, rc, nm.title(), 'seg', mp, nm == self.sim.edges())
@@ -9186,6 +9398,41 @@ class GasMode:
             q, ix, iy = q[ok], ix[ok], iy[ok]
             q = q[~sim.solid[ix, iy]]
         self.smoke = q[-6000:]
+
+    def draw_outline(self, surf, x0, x1, y0, y1):
+        # a see-through white line around every clump of the same gas (and around fire, liquids and vacuum)
+        sim, cs = self.sim, self.cs
+        n = sim.n[:, 1 + x0:1 + x1, 1 + y0:1 + y1]
+        tot = n.sum(0)
+        air = [G_IDX['N2'], G_IDX['O2']] if sim.edges() != 'void' else []
+        cl = np.zeros(tot.shape, np.int8)
+        best = 0.25 * tot
+        for i in sorted(sim.active):
+            if i not in air:
+                m = n[i] > best
+                cl[m] = i + 1
+                best = np.maximum(best, n[i])
+        T = sim.T[1 + x0:1 + x1, 1 + y0:1 + y1]
+        cl[T > 1300] = 40
+        cl[tot < 0.02] = 41
+        liq = sim.liq[1 + x0:1 + x1, 1 + y0:1 + y1] > 0.5
+        if sim.cry_on:
+            liq = liq | (sim.cry[:, 1 + x0:1 + x1, 1 + y0:1 + y1].sum(0) > 2)
+        cl[liq] = 42
+        gas = ~(sim.solid[1 + x0:1 + x1, 1 + y0:1 + y1] | (sim.kind[1 + x0:1 + x1, 1 + y0:1 + y1] > 0))
+        ex = (cl[1:] != cl[:-1]) & gas[1:] & gas[:-1]
+        ey = (cl[:, 1:] != cl[:, :-1]) & gas[:, 1:] & gas[:, :-1]
+        if not (ex.any() or ey.any()):
+            return
+        im = pygame.Surface((cl.shape[0] * cs, cl.shape[1] * cs), 0, 8)       # 8 bit, 0 = see-through
+        im.set_palette([(0, 0, 0), (255, 255, 255)])
+        px = pygame.surfarray.pixels2d(im)
+        px[cs::cs] = np.repeat(ex, cs, 1)
+        px[:, cs::cs] |= np.repeat(ey, cs, 0)
+        del px
+        im.set_colorkey(0)
+        im.set_alpha(120)
+        surf.blit(im, (self.x0 + x0 * cs, self.y0 + y0 * cs))
 
     def draw_smoke(self, surf):
         if not len(self.smoke):
@@ -9357,99 +9604,258 @@ class GasMode:
             return G_SOLIDS[G_SOLID_MATS[m]][2]
         return G_BLOCK_COLOR if m == 'BLOCK' else (90, 96, 120)
 
-    def mat_icon(self, m, w, h):
-        key = (m, w, h, id(PANEL))
-        ic = self.icons.get(key)
-        if ic is not None:
-            return ic
-        ic = pygame.Surface((w, h), pygame.SRCALPHA)
+    def mat_icon(self, m):
+        ic = self.icons.get(m)
+        if ic is None:
+            ic = self.icons[m] = self.draw_mat_icon(m)
+        return ic
+
+    def draw_mat_icon(self, m):
+        # 28 x 28. walls look like what they are made of, flow parts use the symbols from plumbing plans, gases show their formula
+        q = Pen(28, 28)
         col = self.mat_color(m)
-        dark = tuple(int(v * 0.55) for v in col)
-        cx, cy = w // 2, h // 2
-        if m in G_SOLID_MATS or m in ('BLOCK', 'METAL BLOCK'):
-            r = pygame.Rect(0, 0, 34, 26)
-            r.center = (cx, cy)
-            pygame.draw.rect(ic, col, r, border_radius=5)
-            pygame.draw.rect(ic, dark, r, 2, border_radius=5)
-            if m in ('VALVE', 'RELIEF VALVE'):
-                pygame.draw.polygon(ic, dark, [(cx - 8, cy - 7), (cx, cy), (cx - 8, cy + 7)])
-                pygame.draw.polygon(ic, dark, [(cx + 8, cy - 7), (cx, cy), (cx + 8, cy + 7)])
-            elif m in ('PUMP', 'CHECK VALVE'):
-                pygame.draw.polygon(ic, dark, [(cx - 7, cy - 7), (cx + 8, cy), (cx - 7, cy + 7)])
-            elif m == 'FILTER':
-                for dx in (-8, 0, 8):
-                    pygame.draw.line(ic, dark, (cx + dx, cy - 8), (cx + dx, cy + 8), 2)
-            elif m in ('HEATER', 'COOLER'):
-                for dx in (-8, 0, 8):
-                    pygame.draw.lines(ic, dark, False, [(cx + dx, cy - 8), (cx + dx + 3, cy - 3), (cx + dx - 3, cy + 3), (cx + dx, cy + 8)], 2)
-            elif m == 'IGNITER':
-                pygame.draw.polygon(ic, dark, [(cx + 2, cy - 9), (cx - 6, cy + 2), (cx, cy + 2), (cx - 3, cy + 9), (cx + 7, cy - 2), (cx + 1, cy - 2)])
-            elif m == 'TURBINE':
-                for a_ in range(3):
-                    an = a_ * 2.09
-                    pygame.draw.line(ic, dark, (cx, cy), (cx + 10 * math.cos(an), cy + 10 * math.sin(an)), 3)
-            elif m == 'URANIUM':
-                pygame.draw.circle(ic, dark, (cx, cy), 7, 2)
-                pygame.draw.circle(ic, dark, (cx, cy), 2)
-            elif m == 'MAGNET':
-                pygame.draw.arc(ic, (240, 240, 245), (cx - 8, cy - 8, 16, 16), 0, math.pi, 4)
+        top = max(col) or 1
+        c = tuple(int(v * 225 / top * 0.75 + 225 * 0.25) for v in col)         # bright version for lines
+        tile = tuple(int(v * 0.20 + 16) for v in c)
+        W = (236, 236, 240)
+        comp = dict(G_MATS).get(m)
+
+        def bg(f=tile, e=None):
+            q.rect(e or tuple(int(v * 0.42 + 12) for v in c), 1, 1, 26, 26, 2.5)
+            q.rect(f, 2, 2, 24, 24, 1.8)
+        if m == 'WALL':
+            bg((98, 98, 103), (70, 70, 74))
+            for y, xs in ((2, (2, 15)), (8.2, (2, 8.5, 21.5)), (14.4, (2, 15)), (20.6, (2, 8.5, 21.5))):
+                for x0, x1 in zip(xs, xs[1:] + (26.8,)):
+                    q.rect((168, 168, 174), x0, y, x1 - x0 - 0.9, 5.3, 0.5)
+        elif m == 'STEEL':
+            bg((104, 106, 112), (146, 148, 155))
+            q.poly((132, 134, 141), (2, 14), (14, 2), (20, 2), (2, 20))
+            q.poly((122, 124, 131), (10, 26), (26, 10), (26, 13), (13, 26))
+            for x, y in ((5, 5), (23, 5), (5, 23), (23, 23)):
+                q.circ((62, 63, 68), x, y, 1.3)
+        elif m == 'GLASS':
+            bg((38, 58, 64), (150, 210, 225))
+            q.line((200, 236, 244), 1.6, (7, 14), (14, 7))
+            q.line((200, 236, 244), 1.6, (10, 20), (20, 10))
+        elif m in ('BLOCK', 'METAL BLOCK'):
+            f, e = (G_BLOCK_COLOR, G_BLOCK_EDGE) if m == 'BLOCK' else (G_METAL_COLOR, G_METAL_EDGE)
+            dk, lt = tuple(int(v * 0.62) for v in f), tuple(int(v * 0.5 + w * 0.5) for v, w in zip(f, e))
+            q.poly(lt, (14, 2.5), (25, 8.5), (14, 14.5), (3, 8.5))
+            q.poly(f, (3, 8.5), (14, 14.5), (14, 26), (3, 20))
+            q.poly(dk, (25, 8.5), (14, 14.5), (14, 26), (25, 20))
+            q.line(e, 1, (3, 8.5), (14, 14.5), (25, 8.5))
+            q.line(e, 1, (14, 14.5), (14, 26))
+            if m == 'METAL BLOCK':
+                for x, y in ((6, 13), (11, 15.8), (6, 18.5), (11, 21.2)):
+                    q.circ(e, x, y, 0.9)
+        elif m in ('VALVE', 'RELIEF VALVE'):
+            bg()
+            y = 17
+            q.poly(c, (4.5, y - 5), (14, y), (4.5, y + 5))
+            q.poly(c, (23.5, y - 5), (14, y), (23.5, y + 5))
+            if m == 'VALVE':
+                q.line(c, 1.7, (14, y), (14, 7))
+                q.line(c, 2, (9, 7), (19, 7))
+            else:
+                q.line(c, 1.5, (14, y), (14, 12.5), (17, 11.2), (11, 9), (17, 6.8), (14, 5.4), (14, 4.5))
+        elif m == 'CHECK VALVE':
+            bg()
+            q.line(c, 1.5, (4, 14), (24, 14))
+            q.poly(c, (8, 7.5), (18, 14), (8, 20.5))
+            q.line(c, 2.2, (19.3, 7.5), (19.3, 20.5))
+        elif m == 'PUMP':
+            bg()
+            q.circ(c, 14, 14, 9, 1.7)
+            q.poly(c, (10.5, 8.5), (21, 14), (10.5, 19.5))
+        elif m == 'FILTER':
+            bg()
+            q.rect(c, 5, 6, 18, 16, 1, 1.5)
+            for i in range(4):
+                q.line(c, 1.3, (9.5 + i * 3, 8.8), (9.5 + i * 3, 10.8))
+                q.line(c, 1.3, (9.5 + i * 3, 13), (9.5 + i * 3, 15))
+                q.line(c, 1.3, (9.5 + i * 3, 17.2), (9.5 + i * 3, 19.2))
+        elif m == 'VENT':
+            bg((34, 34, 37), (86, 86, 92))
+            for y in (8, 12, 16, 20):
+                q.line((176, 176, 182), 1.6, (7, y + 0.8), (21, y - 0.8))
+        elif m == 'TURBINE':
+            bg()
+            for i in range(6):
+                an = math.radians(i * 60)
+                p = lambda r_, d: (14 + r_ * math.cos(an + d), 14 + r_ * math.sin(an + d))
+                q.poly(c, p(2.5, 0), p(9.8, -0.1), p(9.8, 0.42), p(3.2, 0.7))
+            q.circ(tile, 14, 14, 3.2)
+            q.circ(c, 14, 14, 2)
+        elif m == 'HEAT BRUSH':
+            bg((52, 26, 14), (150, 66, 26))
+            q.poly((255, 132, 40), *bez((14, 3.5), (15, 9), (20, 12.5)), *bez((20, 12.5), (24, 22), (14, 24.5)), *bez((14, 24.5), (4, 22), (8, 12.5)), (11, 14), *bez((11, 14), (10, 7), (14, 3.5)))
+            q.poly((255, 226, 130), *bez((14, 13.5), (19.5, 19), (14, 23)), *bez((14, 23), (8.5, 19), (14, 13.5)))
+        elif m in ('COOL BRUSH', 'COOLER'):
+            bg((16, 38, 56), (62, 128, 178))
+            for i in range(3):
+                an = math.radians(30 + i * 60)
+                dx, dy = math.cos(an), math.sin(an)
+                w = (170, 220, 255)
+                q.line(w, 1.5, (14 - 9 * dx, 14 - 9 * dy), (14 + 9 * dx, 14 + 9 * dy))
                 for sg in (-1, 1):
-                    pygame.draw.line(ic, (240, 240, 245), (cx + sg * 6, cy), (cx + sg * 6, cy + 8), 4)
-            elif m == 'SOURCE':
-                pygame.draw.circle(ic, dark, (cx, cy), 7, 2)
-                pygame.draw.line(ic, dark, (cx, cy - 4), (cx, cy + 4), 2)
-                pygame.draw.line(ic, dark, (cx - 4, cy), (cx + 4, cy), 2)
-        elif m in G_MECH:
-            if m in ('SHAFT', 'WHEEL', 'COG'):
-                if m == 'WHEEL':
-                    pygame.draw.circle(ic, (24, 24, 30), (cx, cy), 15)
-                    pygame.draw.circle(ic, (90, 90, 104), (cx, cy), 15, 2)
-                if m == 'COG':
-                    for k in range(8):
-                        an = k * math.pi / 4
-                        pygame.draw.circle(ic, col, (cx + 12 * math.cos(an), cy + 12 * math.sin(an)), 3)
-                pygame.draw.circle(ic, (52, 58, 76), (cx, cy), 10)
-                pygame.draw.circle(ic, col, (cx, cy), 10, 2)
-                for k in range(4):
-                    an = k * math.pi / 2
-                    pygame.draw.line(ic, (90, 98, 120), (cx, cy), (cx + 9 * math.cos(an), cy + 9 * math.sin(an)), 1)
-                pygame.draw.circle(ic, col, (cx, cy), 2)
-            elif m == 'HINGE':
-                pygame.draw.circle(ic, (20, 22, 28), (cx, cy), 8)
-                pygame.draw.circle(ic, (235, 235, 245), (cx, cy), 5)
-            elif m == 'ROD':
-                pygame.draw.line(ic, (30, 32, 40), (cx - 16, cy + 6), (cx + 16, cy - 6), 7)
-                pygame.draw.line(ic, col, (cx - 16, cy + 6), (cx + 16, cy - 6), 3)
-                for px, py in ((cx - 16, cy + 6), (cx + 16, cy - 6)):
-                    pygame.draw.circle(ic, (235, 235, 245), (px, py), 4)
-            elif m == 'CHAIN':
-                pygame.draw.circle(ic, (52, 58, 76), (cx - 12, cy), 7)
-                pygame.draw.circle(ic, (52, 58, 76), (cx + 12, cy), 5)
-                for sg in (-1, 1):
-                    pygame.draw.line(ic, (24, 26, 32), (cx - 12, cy + sg * 7), (cx + 12, cy + sg * 5), 4)
-                    for t in range(5):
-                        pygame.draw.circle(ic, (210, 214, 224), (cx - 10 + t * 5, cy + sg * (7 - t * 0.5)), 1)
-        elif m in G_SENSOR_TYPES or m in ('LINK', 'THRUST PROBE'):
-            pygame.draw.circle(ic, col, (cx, cy), 12)
-            pygame.draw.circle(ic, dark, (cx, cy), 12, 2)
-            pygame.draw.circle(ic, dark, (cx, cy), 4)
-            if m == 'THRUST PROBE':
-                pygame.draw.line(ic, dark, (cx, cy), (cx + 14, cy - 8), 2)
+                    x, y = 14 + sg * 5.4 * dx, 14 + sg * 5.4 * dy
+                    for t in (-0.9, 0.9):
+                        q.line(w, 1.2, (x, y), (x + sg * 3 * math.cos(an + t), y + sg * 3 * math.sin(an + t)))
+            if m == 'COOLER':
+                q.rect((170, 220, 255), 1, 1, 26, 26, 2.5, 1.4)
+        elif m == 'HEATER':
+            bg((54, 22, 12), (240, 90, 40))
+            q.line((255, 150, 84), 1.9, (4.5, 14), (7, 14), (9, 7.5), (12, 20.5), (15, 7.5), (18, 20.5), (20.5, 14), (23.5, 14))
+        elif m == 'IGNITER':
+            bg((50, 32, 8), (235, 125, 30))
+            q.poly((255, 190, 70), (16.5, 3.5), (7, 15.5), (13, 15.5), (11, 24.5), (21, 12), (14.7, 12))
+        elif m == 'EXCHANGER':
+            bg()
+            q.circ(c, 14, 14, 9.2, 1.6)
+            q.line(c, 1.6, (2.5, 14), (9, 14), (11.5, 9), (16.5, 19), (19, 14), (25.5, 14))
+        elif m == 'SOURCE':
+            bg()
+            q.circ(c, 14, 14, 2.4)
+            for i in range(8):
+                an = math.radians(i * 45)
+                q.line(c, 1.6, (14 + 5.2 * math.cos(an), 14 + 5.2 * math.sin(an)), (14 + 9.6 * math.cos(an), 14 + 9.6 * math.sin(an)))
+        elif m == 'URANIUM':
+            bg((26, 44, 14), (110, 190, 70))
+            for i in range(3):
+                a0 = -120 + i * 120
+                q.poly((158, 236, 96), *arc_pts(14, 14, 10, a0, a0 + 60), *arc_pts(14, 14, 3.4, a0 + 60, a0))
+            q.circ((158, 236, 96), 14, 14, 2)
+        elif m == 'CONTROL ROD':
+            bg((34, 34, 40), (92, 94, 112))
+            for i, y in enumerate((17, 21, 14, 19)):
+                q.rect((168, 170, 190), 5.4 + i * 4.8, 3.5, 2.8, y - 3.5, 0.8)
+            q.line((158, 236, 96, 150), 1.2, (4, 24), (24, 24))
+        elif m == 'SHAFT':
+            q.circ((120, 120, 126), 14, 14, 10.5)
+            q.circ((52, 52, 56), 14, 14, 8.6)
+            q.circ(W, 14, 14, 3.4)
+            q.rect((52, 52, 56), 13.1, 9.8, 1.8, 3, 0.2)
+        elif m == 'COG':
+            pts = []
+            for i in range(9):
+                for d, r_ in ((-0.24, 9), (-0.15, 12), (0.15, 12), (0.24, 9)):
+                    an = i * math.tau / 9 + d
+                    pts.append((14 + r_ * math.cos(an), 14 + r_ * math.sin(an)))
+            q.poly((196, 196, 202), *pts)
+            q.circ((44, 44, 48), 14, 14, 5.6)
+            q.circ((196, 196, 202), 14, 14, 2.4)
+        elif m == 'WHEEL':
+            q.circ((58, 58, 62), 14, 14, 12)
+            q.circ((24, 24, 26), 14, 14, 9.2)
+            for i in range(5):
+                an = i * math.tau / 5 - 1.57
+                q.line((190, 190, 196), 1.9, (14, 14), (14 + 7.6 * math.cos(an), 14 + 7.6 * math.sin(an)))
+            q.circ((190, 190, 196), 14, 14, 8.6, 1.5)
+            q.circ(W, 14, 14, 2.2)
+        elif m == 'HINGE':
+            q.line((112, 112, 118), 4.4, (4.5, 21), (14, 13))
+            q.line((160, 160, 166), 4.4, (14, 13), (23.5, 21))
+            q.circ((24, 24, 26), 14, 13, 5.4)
+            q.circ(W, 14, 13, 3.8)
+        elif m == 'ROD':
+            q.line((176, 176, 182), 3, (6, 21), (22, 7))
+            for x, y in ((6, 21), (22, 7)):
+                q.circ((176, 176, 182), x, y, 4)
+                q.circ((24, 24, 26), x, y, 1.9)
+        elif m in ('CHAIN', 'LINK'):
+            f = (186, 186, 192) if m == 'CHAIN' else (120, 206, 255)
+            for x, y in ((10, 17.6), (18, 10.4)):
+                e = [(x + (u * 0.74 + v * 0.67), y + (-u * 0.67 + v * 0.74)) for u, v in arc_pts(2.6, 0, 3.6, -90, 90) + arc_pts(-2.6, 0, 3.6, 90, 270)]
+                q.line(f, 2.1, *e, e[0])
+        elif m == 'MAGNET':
+            f = (226, 62, 74)
+            q.line(f, 5, (7.5, 17), (7.5, 11.5), *arc_pts(14, 11.5, 6.5, 180, 360), (20.5, 17))
+            for x in (5, 18):
+                q.rect((26, 26, 28), x - 0.4, 15.6, 5.8, 1)
+                q.rect(W, x, 16.6, 5, 6)
+        elif m == 'PLASMA':
+            bg((36, 14, 54), (170, 80, 240))
+            for rad, f in ((9.5, (120, 50, 190)), (6.6, (186, 96, 255)), (3.8, (255, 226, 255))):
+                q.circ(f, 14, 14, rad)
+            for a0 in (20, 140, 260):
+                q.line((230, 180, 255), 1.1, *arc_pts(14, 14, 8.6, a0, a0 + 60))
+        elif m == 'BLK SENSOR':
+            bg()
+            q.rect(c, 9.5, 9.5, 9, 9, 0.8)
+            for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                x, y = 14 - 9 * sx, 14 - 9 * sy
+                q.line(c, 1.5, (x + 4 * sx, y), (x, y), (x, y + 4 * sy))
+        elif m == 'TEMP SENSOR':
+            bg()
+            q.line(c, 5.4, (12.5, 7), (12.5, 18))
+            q.circ(c, 12.5, 19, 4.6)
+            q.line(tile, 2.6, (12.5, 7), (12.5, 13))
+            for y in (7, 10.5, 14):
+                q.line(c, 1.3, (18, y), (21, y))
+        elif m == 'PRES SENSOR':
+            bg()
+            q.line(c, 2, *arc_pts(14, 16, 9, 160, 380))
+            q.line(W, 1.7, (14, 16), (18.8, 10.2))
+            q.circ(W, 14, 16, 2)
+        elif m == 'HINGE SENSOR':
+            bg()
+            q.line(c, 2, (21.5, 7), (6, 21), (23, 21))
+            q.line(c, 1.5, *arc_pts(6, 21, 10, -42, 0))
+        elif m == 'TIMER':
+            bg()
+            q.circ(c, 14, 15.2, 8, 1.8)
+            q.line(c, 2, (11.5, 4.6), (16.5, 4.6))
+            q.line(W, 1.6, (14, 10.8), (14, 15.2), (17.4, 17))
+        elif m == 'THRUST PROBE':
+            bg()
+            q.line(c, 2.4, (5, 14), (20, 14))
+            q.poly(c, (16, 7.5), (24, 14), (16, 20.5))
+            q.line(c, 1.6, (5, 8.5), (5, 19.5))
         elif m == 'VACUUM':
-            for k in range(12):
-                an = k * math.pi / 6
-                pygame.draw.circle(ic, TEXT_DIM, (cx + 12 * math.cos(an), cy + 12 * math.sin(an)), 1)
+            for i in range(10):
+                q.line((150, 150, 156), 1.5, *arc_pts(14, 14, 10.5, i * 36, i * 36 + 18, 4))
         elif m == 'WATER' or m in G_LIQ_MATS:
-            for k in range(3):
-                pts = [(cx - 16 + i * 4, cy - 8 + k * 8 + (3 if i % 2 else 0)) for i in range(9)]
-                pygame.draw.lines(ic, col, False, pts, 3)
+            bg()
+            if m == 'DRY ICE':
+                q.poly(c, *[(14 + 8.6 * math.cos(math.radians(30 + i * 60)), 14 + 8.6 * math.sin(math.radians(30 + i * 60))) for i in range(6)])
+                for i in range(3):
+                    an = math.radians(30 + i * 120)
+                    q.line(tile, 1.2, (14, 14), (14 + 8.6 * math.cos(an), 14 + 8.6 * math.sin(an)))
+            else:
+                q.poly(c, *bez((14, 4), (15.5, 9), (20, 14.4)), *arc_pts(14, 17, 6.6, -24, 204), *bez((8, 14.4), (12.5, 9), (14, 4)))
+                q.line((255, 255, 255, 190), 1.4, *arc_pts(14, 17, 3.9, 95, 165, 6))
+        elif comp and len(comp) == 1 or m == 'AIR':
+            bg()
+        elif comp:
+            # mix: both gases, cut on the diagonal
+            bright = lambda g_: tuple(int(v * 215 / max(G_COLOR[g_]) * 0.8 + 40) for v in G_COLOR[g_])
+            two = [bright(G_IDX[g_]) for g_ in sorted(comp, key=lambda g_: g_ in ('N2', 'O2'))]
+            bg()
+            q.poly(two[0], (3, 3), (24, 3), (3, 24))
+            q.poly(two[1], (25, 4), (25, 25), (4, 25))
         else:
-            comp = dict(G_MATS).get(m) or {}
-            cols = [G_COLOR[G_IDX[s_]] for s_ in comp] or [col]
-            for i, (ox, oy, rr) in enumerate(((-9, 3, 10), (8, 4, 9), (0, -6, 10))):
-                c_ = tuple(min(255, int(v * 1.5 + 20)) for v in cols[i % len(cols)])
-                pygame.draw.circle(ic, (*c_, 200), (cx + ox, cy + oy), rr)
-        self.icons[key] = ic = pygame.transform.smoothscale(ic, (w * 7 // 10, h * 7 // 10))
+            bg()
+        ic = q.done()
+        if m == 'AIR' or comp and len(comp) == 1 and m != 'PLASMA':
+            # formula, digits lowered. long ones get smaller letters
+            tx = re.findall(r'\d+|[A-Z][a-z]?', 'Air' if m == 'AIR' else next(iter(comp))) if m != 'AIR' else ['Air']
+            rows = [tx]
+            if len(tx) > 3:
+                cut = next(i for i in range(2, len(tx)) if tx[i] in ('H', 'O') and (i > 2 or len(tx) == 4))
+                rows = [tx[:cut], tx[cut:]]
+            for ri, row in enumerate(rows):
+                for px in (13, 12, 11, 10, 9, 8):
+                    if px > 11 and len(rows) > 1:
+                        continue
+                    ts = [font('sansb', px if not t.isdigit() else max(7, int(px * 0.72))).render(t, True, c) for t in row]
+                    w = sum(t.get_width() for t in ts)
+                    if w <= 22:
+                        break
+                x, y = 14 - w / 2, 14 if len(rows) == 1 else (8.5, 18.5)[ri]
+                for t, im in zip(row, ts):
+                    ic.blit(im, (round(x), round(y - im.get_height() / 2) + (2 if t.isdigit() else 0)))
+                    x += im.get_width()
         return ic
 
     def draw_chrome(self, surf):
@@ -9465,19 +9871,20 @@ class GasMode:
         for r, t in tools:
             on = t == self.tool
             hov = r.collidepoint(mp)
-            rrect(surf, ON if on else (CARD_HI if hov else CARD), r, border_radius=6)
-            s_ = (app.ui_b if on else app.ui).fit(t.title(), INK if on else TEXT, r.w - 8)
-            surf.blit(s_, s_.get_rect(center=r.center))
+            rrect(surf, ON if on else (CARD_HI if hov else CARD), r, border_radius=3)
+            app.draw_icon(surf, t.lower(), pygame.Rect(r.x + 4, r.y, 20, r.h), INK if on else TEXT_DIM)
+            s_ = (app.ui_b if on else app.ui).fit(t.title(), INK if on else TEXT, r.w - 32)
+            surf.blit(s_, s_.get_rect(midleft=(r.x + 28, r.centery)))
         s_ = app.ui_s.render('Brush size', True, TEXT_DIM)
         surf.blit(s_, (rp.x + 14, size[1].centery - s_.get_height() // 2))
         for r, ic in ((size[0], 'minus'), (size[2], 'plus')):
-            rrect(surf, CARD_HI if r.collidepoint(mp) else CARD, r, border_radius=5)
-            rrect(surf, PANEL_LINE, r, 1, border_radius=5)
+            rrect(surf, CARD_HI if r.collidepoint(mp) else CARD, r, border_radius=3)
+            rrect(surf, PANEL_LINE, r, 1, border_radius=3)
             app.draw_icon(surf, ic, r, TEXT)
         s_ = app.ui.render(str(self.size), True, TEXT)
         surf.blit(s_, s_.get_rect(center=size[1].center))
-        rrect(surf, BG, search, border_radius=6)
-        rrect(surf, ON if self.search_focus else PANEL_LINE, search, 1, border_radius=6)
+        rrect(surf, BG, search, border_radius=3)
+        rrect(surf, ON if self.search_focus else PANEL_LINE, search, 1, border_radius=3)
         if self.search or self.search_focus:
             s_ = app.ui.render(app.ui.tail(self.search, search.w - 42) + ('|' if self.search_focus and (pygame.time.get_ticks() // 450) % 2 == 0 else ''), True, TEXT)
         else:
@@ -9501,11 +9908,11 @@ class GasMode:
             m = row['mat']
             on = m == self.mat
             hov = r.collidepoint(mp) and area.collidepoint(mp)
-            rrect(surf, ACTIVE if on else (CARD_HI if hov else CARD), r, border_radius=6)
+            rrect(surf, ACTIVE if on else (CARD_HI if hov else CARD), r, border_radius=3)
             if on or hov:
-                rrect(surf, ON if on else PART_LINE, r, 1, border_radius=6)
-            ic = self.mat_icon(m, 44, 36)
-            surf.blit(ic, ic.get_rect(center=(r.x + 20, r.centery)))
+                rrect(surf, ON if on else PART_LINE, r, 1, border_radius=3)
+            ic = self.mat_icon(m)
+            surf.blit(ic, ic.get_rect(center=(r.x + 19, r.centery)))
             nm = self.mat_nice(m)
             s_ = app.ui_s.fit(nm, TEXT if on or hov else (196, 196, 202), r.w - 44)
             surf.blit(s_, s_.get_rect(midleft=(r.x + 38, r.centery)))
@@ -9514,7 +9921,7 @@ class GasMode:
             th = max(24, int(area.h * area.h / total))
             ty = area.y + int((area.h - th) * self.pal_scroll / max(1, total - area.h))
             rrect(surf, PANEL_LINE, (rp.right - 5, ty, 3, th), border_radius=2)
-        ct = app.ui_s.fit(_CR_A, TEXT_DIM, rp.w - 28, 0.6)
+        ct = app.ui_s.fit(BRAND, TEXT_DIM, rp.w - 28, 0.6)
         surf.blit(ct, (rp.x + 14, rp.bottom - 20))
         # top bar
         top = pygame.Rect(0, 0, W, TOPH)
@@ -9540,16 +9947,16 @@ class GasMode:
         # world edges
         for r, d_ in self.edge_buttons():
             hov = r.collidepoint(mp)
-            rrect(surf, CARD_HI if hov else PANEL, r, border_radius=6)
-            rrect(surf, PART_LINE if hov else PANEL_LINE, r, 1, border_radius=6)
+            rrect(surf, CARD_HI if hov else PANEL, r, border_radius=3)
+            rrect(surf, PART_LINE if hov else PANEL_LINE, r, 1, border_radius=3)
             sg = 1 if d_ > 0 else -1
             app.draw_icon(surf, 'right' if sg > 0 else 'left', r, TEXT if hov else TEXT_DIM)
         # selection actions
         for r, act, lab in self.sel_buttons():
             hov = r.collidepoint(mp)
             hot = act == 'phys'
-            rrect(surf, ON if hot else (CARD_HI if hov else PANEL), r, border_radius=6)
-            rrect(surf, ON if hot else PART_LINE, r, 1, border_radius=6)
+            rrect(surf, ON if hot else (CARD_HI if hov else PANEL), r, border_radius=3)
+            rrect(surf, ON if hot else PART_LINE, r, 1, border_radius=3)
             s_ = app.ui.fit(lab, INK if hot else TEXT, r.w - 10)
             surf.blit(s_, s_.get_rect(center=r.center))
         if self.world_open:
@@ -9572,8 +9979,8 @@ class GasMode:
         bw, bh = min(W - 24, 700), 62 + half * 22 + 40
         box = pygame.Rect(0, 0, bw, bh)
         box.center = (W // 2, H // 2)
-        rrect(surf, PANEL, box, border_radius=8)
-        rrect(surf, PART_LINE, box, 1, border_radius=8)
+        rrect(surf, PANEL, box, border_radius=4)
+        rrect(surf, PART_LINE, box, 1, border_radius=4)
         t = app.ui_h.render('Keys', True, TEXT)
         surf.blit(t, (box.x + 24, box.y + 18))
         for i, ln in enumerate(lines):
@@ -10248,6 +10655,8 @@ class GasMode:
             if cs0 != 1:
                 img = pygame.transform.scale(img, ((vx1 - vx0) * cs0, (vy1 - vy0) * cs0))
         surf.blit(img, (self.x0 + vx0 * cs0, self.y0 + vy0 * cs0))
+        if self.app.gas_opts['outline'] and cs0 >= 2:
+            self.draw_outline(surf, vx0, vx1, vy0, vy1)
         self.draw_smoke(surf)
         self.smooth_objects(surf)
         self.draw_rbodies(surf)
@@ -10394,8 +10803,8 @@ class GasMode:
         self.hover = self.sim.info(*c) if c and self.in_view(mp) else ''
         if self.view:
             lw, lx, ly = 300, vr.centerx - 150, vr.bottom - 48
-            rrect(surf, PANEL, (lx - 22, ly - 28, lw + 44, 66), border_radius=6)
-            rrect(surf, PANEL_LINE, (lx - 22, ly - 28, lw + 44, 66), 1, border_radius=6)
+            rrect(surf, PANEL, (lx - 22, ly - 28, lw + 44, 66), border_radius=3)
+            rrect(surf, PANEL_LINE, (lx - 22, ly - 28, lw + 44, 66), 1, border_radius=3)
             stops = (G_RAMP_P, G_RAMP_T, G_RAMP_S)[self.view - 1]
             strip = ramp(np.linspace(0, 1, lw)[:, None] * np.ones((1, 12)), stops).astype(np.uint8)
             surf.blit(pygame.surfarray.make_surface(strip), (lx, ly))
@@ -10441,8 +10850,8 @@ class GasMode:
                     dirs.append('right' if fx > 0 else 'left')
                 imp = math.hypot(*pr['imp'])
                 gx, gy, gw_, gh_ = vr.x + 10, by, 250, 74
-                rrect(surf, PANEL, (gx, gy, gw_, gh_), border_radius=6)
-                rrect(surf, PANEL_LINE, (gx, gy, gw_, gh_), 1, border_radius=6)
+                rrect(surf, PANEL, (gx, gy, gw_, gh_), border_radius=3)
+                rrect(surf, PANEL_LINE, (gx, gy, gw_, gh_), 1, border_radius=3)
                 surf.blit(self.app.small.fit(f'T{i + 1}  thrust {fmt_force(mag)}  {" + ".join(dirs) or "-"}', (255, 190, 90), gw_ - 12), (gx + 6, gy + 4))
                 surf.blit(self.app.tiny.fit(f'peak {fmt_force(pr["peak"])}   impulse {fmt_force(imp * G_STEP_S).replace("N", "N·s")}   (click = reset)', TEXT_DIM, gw_ - 12), (gx + 6, gy + 22))
                 h = pr['hist']
@@ -10464,8 +10873,8 @@ class GasMode:
             bw = max(r_.get_width() for r_ in rs) + 16
             bh = len(rs) * 17 + 8
             box = pygame.Rect(vr.right - bw - 10, vr.y + 10, bw, bh)
-            rrect(surf, PANEL, box, border_radius=6)
-            rrect(surf, PANEL_LINE, box, 1, border_radius=6)
+            rrect(surf, PANEL, box, border_radius=3)
+            rrect(surf, PANEL_LINE, box, 1, border_radius=3)
             for i, r_ in enumerate(rs):
                 surf.blit(r_, (box.x + 8, box.y + 5 + i * 17))
             gy = box.bottom + 8
@@ -10475,8 +10884,8 @@ class GasMode:
                     continue
                 gw, gh = 240, 58
                 gr = pygame.Rect(vr.right - gw - 10, gy, gw, gh)
-                rrect(surf, PANEL, gr, border_radius=6)
-                rrect(surf, PANEL_LINE, gr, 1, border_radius=6)
+                rrect(surf, PANEL, gr, border_radius=3)
+                rrect(surf, PANEL_LINE, gr, 1, border_radius=3)
                 for col_, idx, nm in (((110, 180, 255), 0, 'atm'), ((255, 140, 90), 1, 'C')):
                     vals = [q[idx] for q in h]
                     lo_, hi_ = min(vals), max(vals)
@@ -10533,7 +10942,7 @@ def fmt_force(f):
 
 def app_icon():
     ic = pygame.Surface((64, 64), pygame.SRCALPHA)
-    rrect(ic, (14, 14, 15), (0, 0, 64, 64), border_radius=8)
+    rrect(ic, (14, 14, 15), (0, 0, 64, 64), border_radius=9)
     lg = logo(52, (255, 255, 255))
     ic.blit(lg, lg.get_rect(center=(32, 32)))
     return ic
@@ -10635,14 +11044,14 @@ class Menu:
             self.glow[i] += ((1.0 if on else 0.0) - self.glow[i]) * min(1, dt * 12)
             q = self.glow[i]
             r = r.move(0, -int(6 * k * q))
-            rad = int(8 * k)
+            rad = int(6 * k)
             rrect(surf, tuple(int(a + (b - a) * 0.07 * q) for a, b in zip((16, 16, 17), col)), r, border_radius=rad)
             rrect(surf, tuple(int(a + (b - a) * 0.9 * q) for a, b in zip((48, 48, 52), col)), r, 1, border_radius=rad)
             p, w = int(22 * k), r.w - int(44 * k)
             # key hint
             key = pygame.Rect(0, 0, int(28 * k), int(28 * k))
             key.topright = (r.right - p, r.y + p)
-            rrect(surf, (70, 70, 75), key, 1, border_radius=int(6 * k))
+            rrect(surf, (70, 70, 75), key, 1, border_radius=int(3 * k))
             t = font('monob', int(15 * k)).fit(str(i + 1), self.DIMT, key.w - 6)
             surf.blit(t, t.get_rect(center=key.center))
             t = font('sansb', int(30 * k)).fit(nm, col, w - key.w - 10)
@@ -10656,7 +11065,7 @@ class Menu:
                 surf.blit(t, (r.x + p + int(16 * k), yy))
         f = font('sans', 12)
         if H - cards[0].bottom > 34:
-            t = f.fit('by ' + _CR_B, self.DIMT, W // 2 - 20)
+            t = f.fit('by ' + BRAND, self.DIMT, W // 2 - 20)
             surf.blit(t, (14, H - t.get_height() - 10))
             t = f.fit(('test build, ' if os.environ.get('LOGICSIM_TEST') else '') + 'esc to quit', self.DIMT, W // 2 - 20)
             surf.blit(t, (W - t.get_width() - 14, H - t.get_height() - 10))
@@ -10701,7 +11110,7 @@ def pick_difficulty(surf):
 def main():
     pygame.init()
     warm_numba()
-    pygame.display.set_caption('LAMBDA  |  ' + AUTHOR)
+    pygame.display.set_caption('LAMBDA  |  ' + BRAND)
     pygame.display.set_icon(app_icon())
     pygame.display.set_mode((1280, 800), pygame.RESIZABLE)
     if '--hard' in sys.argv:
@@ -10715,7 +11124,7 @@ def main():
         return
     if choice:
         apply_hard()
-        pygame.display.set_caption('LAMBDA (HARD)  |  ' + AUTHOR)
+        pygame.display.set_caption('LAMBDA (HARD)  |  ' + BRAND)
     clock = pygame.time.Clock()
     app = App()
     app.load()
