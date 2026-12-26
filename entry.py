@@ -51,14 +51,16 @@ def selftest(path):
             steps.append(1)
 
         def keys():
-            time.sleep(4)
+            time.sleep(3)
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode='1'))      # easy
+            time.sleep(3)
             pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB, mod=0, unicode=chr(9)))
             current.NB_READY.wait(90)
             time.sleep(5)
             pygame.event.post(pygame.event.Event(pygame.QUIT))
         current.GasSim.step = step
         threading.Thread(target=keys, daemon=True).start()
-        sys.argv = [sys.argv[0], '--easy']
+        sys.argv = sys.argv[:1]
         current.main()
         current.GasSim.step = real
         fast = current.HAVE_NUMBA and len(getattr(current.k_move, 'signatures', ())) > 0
