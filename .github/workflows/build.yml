@@ -64,9 +64,10 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then d=$(cygpath -w "$d"); fi
           export APPDATA="$d" XDG_DATA_HOME="$d" LOGICSIM_TEST=1
           exe=$(ls pk/dist/*)
-          timeout 120 "$exe" --selftest self.txt || true
+          timeout 200 "$exe" --selftest self.txt || true
           cat self.txt
           grep -q "^numba .*moderngl" self.txt
+          grep -q "^kiwi utopia ok.*kernels ok" self.txt
           code=0; timeout 60 "$exe" --easy || code=$?
           echo "exit $code (124 = still running after a minute, good)"
           find try -type f

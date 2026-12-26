@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # logic gate sandbox
+import atexit
 import colorsys
 import hashlib
 import io
@@ -4368,6 +4369,26 @@ except Exception:
     HAVE_NUMBA = False
 
 
+def _kernels_from(text):
+    # the exe is compiled to native code, but numba needs the python version of the kernels. tools/strip.py packs them as text,
+    # and this turns that back into python. the file is only there so numba can cache its work
+    path = os.path.join(os.environ.get('NUMBA_CACHE_DIR') or '.', 'kernels.py')
+    try:
+        old = ''
+        if os.path.exists(path):
+            with open(path, encoding='utf-8') as f:
+                old = f.read()
+        if old != text:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+    except (OSError, ValueError):
+        pass
+    env = dict(np=np, prange=prange, __name__='kernels', __file__=path)
+    exec(compile(text, path, 'exec'), env)
+    return env['_build_kernels']
+
+
 def _build_kernels(jit):
     @jit
     def k_force(n, idx, cvv, Mv, T, sol, u, v, p, C, rho, uo, vo, gravity, K, coll, visc, adv, damp, buoy):
@@ -4619,6 +4640,7 @@ def warm_numba():
         return
 
     def run():
+        global HAVE_NUMBA
         try:
             S, W, H = 3, 12, 10
             idx = np.arange(S)
@@ -4641,8 +4663,9 @@ def warm_numba():
             k_force(big, idx, cv, cv, T, sol, u, v, sc(W, H), sc(W, H), sc(W, H), sc(W - 1, H), sc(W, H - 1), True, 0.2, 5.0, 0.02, 0.8, 0.99, 4e-4)
             k_move(big, idx, cv, T, sol, np.zeros((W, H), bool), u, v, sc(W, H), sc(W, H), sc(S, W, H), sc(W, H),
                    sc(W - 1, H), sc(W - 1, H), sc(W, H - 1), sc(W, H - 1), sc(W, H), 0.95, 0.02, 0.05, 0.35)
-        except Exception:
-            pass
+        except Exception as err:
+            HAVE_NUMBA = False      # broken here, numpy still works
+            log_update(f'numba: {err!r}'[:300])
         NB_READY.set()
     threading.Thread(target=run, daemon=True).start()
 
@@ -8281,6 +8304,7 @@ class GasAudio:
             self.chan = None        # no sound card, stay quiet
             return
         self.on = True
+        atexit.register(self.stop)      # also when the game dies, before pygame closes the mixer
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 

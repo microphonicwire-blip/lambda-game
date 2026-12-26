@@ -1,4 +1,4 @@
-import base64, collections, colorsys, copy, dataclasses, datetime, enum, functools  # noqa
+import atexit, base64, collections, colorsys, copy, dataclasses, datetime, enum, functools  # noqa
 import hashlib, heapq, importlib.machinery, io, itertools, json, math, pathlib, queue, random, re, runpy, shutil  # noqa
 import socket, ssl, string, struct, subprocess, sys, tempfile, textwrap, threading, time  # noqa
 import traceback, typing, urllib.parse, urllib.request, zlib  # noqa
@@ -42,6 +42,27 @@ def selftest(path):
         import current
         out.append('saves in ' + os.path.dirname(current.base_save_path()))
         out.append(f'numba {numba.__version__}, moderngl {moderngl.__version__}')
+        # play it like a person: open kiwi utopia, let it run a bit, close the window
+        steps = []
+        real = current.GasSim.step
+
+        def step(sim):
+            real(sim)
+            steps.append(1)
+
+        def keys():
+            time.sleep(4)
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB, mod=0, unicode=chr(9)))
+            current.NB_READY.wait(90)
+            time.sleep(5)
+            pygame.event.post(pygame.event.Event(pygame.QUIT))
+        current.GasSim.step = step
+        threading.Thread(target=keys, daemon=True).start()
+        sys.argv = [sys.argv[0], '--easy']
+        current.main()
+        current.GasSim.step = real
+        fast = current.HAVE_NUMBA and len(getattr(current.k_move, 'signatures', ())) > 0
+        out.append(f'kiwi utopia {"ok" if len(steps) > 50 else "BROKEN"}, {len(steps)} steps, fast kernels {"ok" if fast else "BROKEN"}')
         g = current.GasGPU(226, 154)
         out += [f"{g.ctx.info['GL_VENDOR']} | {g.name} | {g.ctx.info['GL_VERSION']}", f'gpu ok, off by {g.check():.3g} atm']
     except Exception:
