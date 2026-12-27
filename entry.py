@@ -1,10 +1,14 @@
 import atexit, base64, collections, colorsys, copy, dataclasses, datetime, enum, functools  # noqa
-import hashlib, heapq, importlib.machinery, io, itertools, json, math, pathlib, queue, random, re, runpy, shutil  # noqa
+import ctypes, hashlib, heapq, importlib.machinery, io, itertools, json, lzma, math, pathlib, queue, random, re, runpy, shutil  # noqa
 import socket, ssl, string, struct, subprocess, sys, tempfile, textwrap, threading, time  # noqa
 import traceback, typing, urllib.parse, urllib.request, zlib  # noqa
 import pygame  # noqa
 import numpy  # noqa
 import pygame.surfarray  # noqa
+try:
+    import pygame._sdl2.video  # noqa  (hides the window while a rust game is open)
+except ImportError:
+    pass
 try:
     import certifi  # noqa
 except ImportError:
@@ -51,10 +55,9 @@ def selftest(path):
             steps.append(1)
 
         def keys():
-            time.sleep(3)
-            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode='1'))      # easy
-            time.sleep(3)
-            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB, mod=0, unicode=chr(9)))
+            for _ in range(2):      # chemistry, kiwi utopia
+                time.sleep(3)
+                pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode='1'))
             current.NB_READY.wait(90)
             time.sleep(5)
             pygame.event.post(pygame.event.Event(pygame.QUIT))
@@ -65,6 +68,9 @@ def selftest(path):
         current.GasSim.step = real
         fast = current.HAVE_NUMBA and len(getattr(current.k_move, 'signatures', ())) > 0
         out.append(f'kiwi utopia {"ok" if len(steps) > 50 else "BROKEN"}, {len(steps)} steps, fast kernels {"ok" if fast else "BROKEN"}')
+        side = current.SideGame()
+        sizes = [os.path.getsize(side.unpack(current.side_find(n))) for n in current.SIDE]
+        out.append(f'rust games ok, {sizes} bytes')
         g = current.GasGPU(226, 154)
         out += [f"{g.ctx.info['GL_VENDOR']} | {g.name} | {g.ctx.info['GL_VERSION']}", f'gpu ok, off by {g.check():.3g} atm']
     except Exception:

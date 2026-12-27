@@ -1,0 +1,40 @@
+[workspace]
+members = ["crates/sim", "crates/esp", "crates/avr"]
+
+[package]
+name = "polymer-fruit"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sim = { path = "crates/sim" }
+esp = { path = "crates/esp" }
+avr = { path = "crates/avr" }
+base64 = "0.22"
+rfd = "0.17"
+ab_glyph = "0.2"
+half = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "bevy_audio", "wav", "png", "system_clipboard", "experimental_pbr_pcss"] }
+
+# deps fully optimised even in dev, our code compiles fast
+[profile.dev]
+opt-level = 1
+debug = 0
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.sim]
+opt-level = 3
+
+[profile.dev.package.esp]
+opt-level = 3
+
+[profile.dev.package.avr]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

@@ -1,0 +1,280 @@
+# blank to blinking light, all with the mouse: saw, drill, trace, solder, plug in, press the button
+# swap OUT for a folder, screenshots end up in there
+wait 20
+tray blank
+wait 3
+slot blank
+press
+wait 2
+release
+saw 60 40
+wait 20
+press
+release
+wait 40
+shot OUT/01-aim.png
+saw 40.6 30.5
+wait 5
+shot OUT/02-size.png
+press
+release
+wait 50
+shot OUT/03-saw.png
+wait 200
+dump cut
+shot OUT/04-board.png
+# terminal, let it drill its own holes
+tray terminal
+wait 3
+slot terminal
+press
+wait 2
+release
+key r
+at 8 24
+wait 30
+shot OUT/05-circles.png
+key d
+wait 120
+at 8 24
+wait 5
+press
+release
+wait 30
+dump terminal
+# the rest with the drill
+key 2
+wait 60
+at 20 14
+wait 5
+shot OUT/06-drill-aim.png
+press
+release
+wait 14
+shot OUT/07-drill.png
+at 20 26
+wait 2
+press
+release
+at 28 14
+wait 2
+press
+release
+at 28 26
+wait 2
+press
+release
+at 38 14
+wait 2
+press
+release
+at 38 30
+wait 2
+press
+release
+at 48 30
+wait 2
+press
+release
+at 52 30
+wait 2
+press
+release
+wait 330
+dump drilled
+shot OUT/08-drilled.png
+key 1
+wait 40
+tray button
+wait 3
+slot button
+press
+wait 2
+release
+at 24 20
+wait 30
+press
+release
+wait 20
+tray resistor
+wait 3
+slot resistor
+press
+wait 2
+release
+wait 2
+enter
+wait 2
+at 38 22
+wait 30
+press
+release
+wait 20
+tray red led
+wait 3
+slot red led
+press
+wait 2
+release
+at 50 30
+wait 30
+press
+release
+wait 30
+dump parts
+shot OUT/09-parts.png
+# copper
+key 3
+wait 60
+at 8 28
+press
+release
+at 20 14
+wait 5
+shot OUT/10-ghost.png
+press
+release
+wait 10
+shot OUT/11-spray.png
+wait 60
+at 28 14
+press
+release
+at 38 14
+wait 3
+press
+release
+wait 60
+at 38 30
+press
+release
+at 48 30
+wait 3
+press
+release
+wait 60
+at 52 30
+press
+release
+at 8 20
+wait 3
+press
+release
+wait 200
+dump traced
+shot OUT/12-traced.png
+# solder every leg on the back
+key 4
+wait 90
+shot OUT/13-back.png
+at 8 20
+wait 2
+press
+wait 34
+release
+wait 2
+at 8 28
+wait 2
+press
+wait 34
+release
+wait 2
+at 20 14
+wait 2
+press
+wait 34
+shot OUT/14-solder.png
+release
+wait 2
+at 20 26
+wait 2
+press
+wait 34
+release
+wait 2
+at 28 14
+wait 2
+press
+wait 34
+release
+wait 2
+at 28 26
+wait 2
+press
+wait 34
+release
+wait 2
+at 38 14
+wait 2
+press
+wait 34
+release
+wait 2
+at 38 30
+wait 2
+press
+wait 34
+release
+wait 2
+at 48 30
+wait 2
+press
+wait 34
+release
+wait 2
+at 52 30
+wait 2
+press
+wait 34
+release
+wait 2
+wait 30
+shot OUT/15-soldered.png
+key 5
+wait 5
+at 48 30
+press
+release
+wait 10
+shot OUT/16-snip.png
+at 52 30
+press
+release
+wait 60
+key 1
+wait 10
+key f
+wait 60
+# power
+lead +
+press
+wait 2
+release
+port right
+wait 20
+press
+release
+lead -
+press
+wait 2
+release
+port left
+wait 20
+press
+release
+wait 40
+dump plugged
+shot OUT/17-plugged.png
+key tab
+wait 60
+dump off
+shot OUT/18-off.png
+part button
+wait 3
+press
+wait 60
+dump on
+shot OUT/19-on.png
+release
+wait 40
+dump let go

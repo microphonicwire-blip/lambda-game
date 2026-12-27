@@ -1,0 +1,84 @@
+# builds the first circuit from the readme, presses the button and prints the led current
+wait 20
+lead +
+press
+release
+hole top+1
+wait 1
+press
+release
+wait 2
+lead -
+press
+release
+hole top-1
+wait 1
+press
+release
+wait 2
+tray button
+wait 2
+slot button
+wait 1
+press
+release
+hole e11
+wait 1
+press
+release
+wait 1
+slot 220
+wait 1
+press
+release
+hole h14
+wait 1
+press
+release
+tray red led
+wait 2
+slot red led
+wait 1
+press
+hole i17
+move -3 0
+wait 1
+release
+tray red wire
+wait 2
+slot red wire
+wait 1
+press
+release
+hole top+5
+wait 1
+press
+release
+hole j10
+wait 1
+press
+release
+slot black wire
+wait 1
+press
+release
+hole top-15
+wait 1
+press
+release
+hole j17
+wait 1
+press
+release
+wait 70
+dump
+key tab
+wait 25
+part button
+wait 1
+press
+wait 15
+dump
+release
+wait 15
+dump

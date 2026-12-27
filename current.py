@@ -7,6 +7,7 @@ import functools
 import hashlib
 import io
 import random
+import shutil
 import re
 import heapq
 import math
@@ -417,14 +418,19 @@ def local_path(path):
     return os.path.join(APP_DIR, *path.split('/'))
 
 
-HARD = False
-
-
 def save_path():
-    p = base_save_path()
-    if HARD:
-        return os.path.join(os.path.dirname(p), 'hard', os.path.basename(p))
-    return p
+    return base_save_path()
+
+
+def adopt_hard():
+    # hard mode is gone. whoever only ever played hard keeps their stuff (copied, the old folder stays)
+    d = os.path.dirname(base_save_path())
+    old = os.path.join(d, 'hard')
+    if os.path.isdir(old) and not os.path.exists(base_save_path()) and not os.path.exists(os.path.join(d, 'gas.npz')):
+        try:
+            shutil.copytree(old, d, dirs_exist_ok=True)
+        except (OSError, shutil.Error):
+            pass
 
 
 def base_save_path():
@@ -559,7 +565,7 @@ HELP2 = [('enter', 'compile / build'), ('drag from panel', 'add a part'), ('pin 
          ('drag background', 'box select'), ('ctrl+click', 'add to selection'), ('ctrl+c x v a', 'copy cut paste all'),
          ('del', 'delete'), ('g', 'make a chip'), ('u', 'open a chip'), ('ctrl+s', 'save chip (asks a name)'),
          ('drag chip to panel', 'save it as a chip'),
-         ('wheel', 'zoom'), ('rmb drag', 'pan'), ('home', 'reset view'), ('rmb click', 'delete'),
+         ('wheel', 'zoom'), ('rmb drag', 'pan'), ('home', 'reset view'), ('esc', 'back to the menu'), ('rmb click', 'delete'),
          ('double-click', 'rename'), ('space / n', 'pause / step'), ('up / down', 'speed'),
          ('tab', 'kiwi utopia'), ('` (backtick)', 'script panel'),
          ('ctrl+enter', 'run script'), ('ctrl+f', 'search parts'), ('f5', 'check for update')]
@@ -4526,7 +4532,7 @@ G_TURB_COUPLE = 0.3     # how hard the rotor drags the gas along (and the gas dr
 G_HEAT_LEVELS = [400, 600, 900, 1400, 2200]     # K
 G_COOL_LEVELS = [270, 230, 180, 120, 77, 20, 4]        # K
 G_RATE = 0.12       # source emit rate per step
-G_PUMP_PMAX = 0      # pumps stall when what's ahead of them gets this thick (atm), 0 = never (hard mode sets 20)
+G_PUMP_PMAX = 0      # pumps stall when what's ahead of them gets this thick (atm), 0 = never
 G_CELL_M = 0.05      # one cell is 5 cm wide and 1 m deep, so 1 atm on one cell face = 5066 N
 G_DEPTH_M = 1.0
 G_STEP_S = 0.005     # seconds per sim step, for impulse
@@ -4662,7 +4668,7 @@ G_CATS = [('WALLS', ['WALL', 'STEEL', 'GLASS', 'BLOCK']),
                      'AMMONIA', 'CO', 'BUTANE', 'ACETYLENE', 'ETHANOL', 'CHLORINE', 'SF6', 'DIESEL', 'WATER']),
           ('LIQUIDS', list(G_LIQ_MATS)),
           ('MIXES', ['H2+O2 2:1', 'CH4+O2 1:2', 'C3H8+O2 1:5', 'CO+O2 2:1', 'DIESEL+AIR', 'VACUUM'])]
-G_HELP = ['tab = circuits', 'lmb = tool, rmb = erase', 'wheel = size / scroll', 'e = ignite',
+G_HELP = ['tab = circuits', 'esc = menu', 'lmb = tool, rmb = erase', 'wheel = size / scroll', 'e = ignite',
           'space = pause, . = step', 'up/dn = speed', 'o = air / closed / void / tunnel', 'g = gravity',
           'hold p = valves', 'hold k = starter', 'hold f = magnets, shift+f = keep on', 'n = sound on / off', 'i = pin readout', 'select + ctrl+c/v = copy, paste',
           'm = symmetry, rmb = erase with tool', 'ctrl+wheel = zoom, mmb = pan', 'v = smooth gas', 't = overlay views',
@@ -10910,25 +10916,6 @@ class GasMode:
         self.draw_chrome(surf)
 
 
-HARD_CIRCUIT = [('INPUT', ['SOURCE', 'SWITCH', 'BUTTON']), ('OUTPUT', ['LAMP', 'DISPLAY', 'TOUCH']),
-                ('LOGIC', ['NAND']), ('CHIPS', ['PIN'])]
-
-
-def apply_hard():
-    # hard: circuits only get NAND and the basics, gas has no mixtures and every part can break
-    global HARD, G_TOUGH, G_PUMP_PMAX
-    HARD = True
-    G_PUMP_PMAX = 20.0
-    PAL_CATS[:] = HARD_CIRCUIT
-    PAL_ITEMS[:] = [k for _, ks in HARD_CIRCUIT for k in ks]
-    G_TOUGH = ()
-    for i, sd in enumerate(G_SOLIDS):
-        if sd and sd[1] == 0:
-            G_SOLIDS[i] = (sd[0], 120 if sd[0] == 'STEEL' else 30, sd[2])
-    G_CATS[:] = [(n, [m for m in ms if m != 'VACUUM'] if n == 'GASES' else ms) for n, ms in G_CATS if n != 'MIXES']
-    G_CATS[[n for n, _ in G_CATS].index('GASES')][1].append('VACUUM')
-
-
 def fmt_force(f):
     # raw thrust is atm x cell faces, turn that into real newtons
     n = abs(f) * 101325.0 * G_CELL_M * G_DEPTH_M
@@ -10948,16 +10935,169 @@ def app_icon():
     return ic
 
 
+# ---------------------------------------------------------------- the rust games
+SIDE = {'polymer-fruit': 'Polymer Fruit', 'foodsafe-curium': 'Foodsafe Curium'}
+
+
+def side_find(name):
+    # ready to run, or packed as .xz inside the exe. None = this exe came without it
+    exe = name + ('.exe' if os.name == 'nt' else '')
+    dirs = [os.environ.get('LAMBDA_GAMES'), os.path.join(os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__)), 'games')]
+    if getattr(sys, '_MEIPASS', None):
+        dirs.append(os.path.join(sys._MEIPASS, 'games'))
+    for d in dirs:
+        for f in (exe, exe + '.xz'):
+            if d and os.path.isfile(os.path.join(d, f)):
+                return os.path.join(d, f)
+    return None
+
+
+class SideGame:
+    # polymer fruit and foodsafe curium are programs of their own: unpack once, start, wait till they close
+    def __init__(self):
+        self.name, self.proc, self.state, self.msg = '', None, '', ''      # state: '' unpack start run
+
+    def open(self, name):
+        if self.state:
+            return
+        src = side_find(name)
+        if src is None:
+            self.msg = f'{SIDE[name]} is not in this copy, get the newest exe from github.com/{GITHUB_REPO}/releases'
+            return
+        self.name, self.state, self.msg = name, 'unpack', ''
+        threading.Thread(target=self.run, args=(src,), daemon=True).start()
+
+    def unpack(self, src):
+        import lzma
+        d = os.path.join(os.path.dirname(base_save_path()), 'games')
+        with open(src, 'rb') as f:
+            data = f.read()
+        base = os.path.basename(src)[:-3]
+        stem, ext = os.path.splitext(base)
+        out = os.path.join(d, f'{stem}-{hashlib.sha256(data).hexdigest()[:10]}{ext}')
+        if not os.path.exists(out):
+            os.makedirs(d, exist_ok=True)
+            for f in os.listdir(d):
+                if f.startswith(stem + '-') and not f.endswith('.log'):      # older version
+                    try:
+                        os.remove(os.path.join(d, f))
+                    except OSError:
+                        pass
+            with open(out + '.new', 'wb') as f:
+                f.write(lzma.decompress(data))
+            os.chmod(out + '.new', 0o755)
+            os.replace(out + '.new', out)
+        return out
+
+    def run(self, src):
+        try:
+            exe = self.unpack(src) if src.endswith('.xz') else src
+            env = dict(os.environ)
+            k32 = None
+            if getattr(sys, '_MEIPASS', None):
+                # the exe points library loading at its own folder, other programs should not get that
+                for k in ('LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH'):
+                    old = env.pop(k + '_ORIG', None)
+                    env.pop(k, None)
+                    if old:
+                        env[k] = old
+                if os.name == 'nt':
+                    import ctypes
+                    k32 = ctypes.windll.kernel32
+                    k32.SetDllDirectoryW(None)
+            log = os.path.join(os.path.dirname(base_save_path()), self.name + '.log')
+            os.makedirs(os.path.dirname(log), exist_ok=True)
+            try:
+                with open(log, 'wb') as f:
+                    self.proc = subprocess.Popen([exe], env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=f, cwd=os.path.dirname(log))
+            finally:
+                if k32:
+                    k32.SetDllDirectoryW(sys._MEIPASS)
+            self.t0 = time.perf_counter()
+            self.state = 'start'
+        except Exception as err:
+            self.proc, self.state = None, ''
+            self.msg = f'{SIDE[self.name]} did not start: {err}'[:140]
+
+    def closed(self):
+        # True once, when the game is gone again
+        if self.proc is None or self.proc.poll() is None:
+            return False
+        if self.proc.returncode:
+            self.msg = f'{SIDE[self.name]} crashed (code {self.proc.returncode}), details are in {self.name}.log next to your saves'
+        self.proc, self.state = None, ''
+        return True
+
+
+def show_window(on):
+    # lambda gets out of the way while a rust game is open
+    try:
+        from pygame._sdl2.video import Window
+        w = Window.from_display_module()
+        if on:
+            w.show()
+            w.focus()
+        else:
+            w.hide()
+    except Exception:
+        if not on:
+            pygame.display.iconify()
+
+
+@functools.lru_cache(64)
+def menu_icon(name, k, col):
+    q = Pen(28, 28, k)
+    if name == 'chem':
+        q.line(col, 1.6, (10.5, 3.5), (17.5, 3.5))
+        q.poly((*col, 90), (8.2, 17), (19.8, 17), (23, 23.5), (5, 23.5))
+        q.line(col, 1.6, (11.8, 3.5), (11.8, 11), (4.6, 23), (6, 24.5), (22, 24.5), (23.4, 23), (16.2, 11), (16.2, 3.5))
+        for x, y, w in ((12, 20.5, 1.3), (16.2, 19.3, 1), (14.4, 14.6, 0.9)):
+            q.circ(col, x, y, w)
+    elif name == 'elec':
+        q.poly(col, (16.5, 2.5), (6, 16), (13, 16), (11, 25.5), (22, 11.5), (14.8, 11.5))
+    elif name == 'gas':
+        q.circ(col, 14, 14, 11, 1.6)
+        q.circ((*col, 45), 14, 14, 9.4)
+        q.circ(col, 14, 14, 2.8)
+        for i in range(10):
+            an = i * math.tau / 10
+            q.line(col, 1.3, (14 + 5.2 * math.cos(an), 14 + 5.2 * math.sin(an)), (14 + 6.8 * math.cos(an), 14 + 6.8 * math.sin(an)))
+    elif name == 'polymer-fruit':
+        lf = [(14, 9), *bez((14, 9), (10, 5.4), (6.4, 7.8)), *bez((6.4, 7.8), (1.6, 11.4), (5, 18.6)), *bez((5, 18.6), (8, 26.4), (11.6, 25)), *bez((11.6, 25), (14, 23.8), (16.4, 25))]
+        q.line(col, 1.7, *lf, *bez((16.4, 25), (20, 26.4), (23, 18.6)), *bez((23, 18.6), (26.4, 11.4), (21.6, 7.8)), *bez((21.6, 7.8), (18, 5.4), (14, 9)))
+        q.line(col, 1.7, *bez((14, 9), (14, 5.6), (12.4, 3.4)))
+        q.line(col, 1.4, *bez((14.4, 6.4), (15.4, 2.4), (20, 2.2)), *bez((20, 2.2), (19.2, 6.4), (14.4, 6.4)))
+    elif name == 'foodsafe-curium':
+        q.rect(col, 3, 3, 22, 22, 1.6, 1.6)
+        q.rect(col, 10, 10, 8, 8, 0.8)
+        for a in (((10, 12), (7, 12), (7, 7)), ((18, 16), (21, 16), (21, 21)), ((14, 18), (14, 21.4), (8, 21.4)), ((14, 10), (14, 6.6), (20.6, 6.6))):
+            q.line(col, 1.2, *a)
+            q.circ(col, *a[-1], 1.7)
+    elif name == 'circuit':
+        q.line(col, 1.6, (2.5, 10), (8, 10))
+        q.line(col, 1.6, (2.5, 18), (8, 18))
+        q.line(col, 1.6, (22, 14), (25.5, 14))
+        q.line(col, 1.7, (8, 6), (14, 6), *arc_pts(14, 14, 8, -90, 90), (8, 22), (8, 6))
+    return q.done()
+
+
 class Menu:
-    # start screen: the logo over a circuit board with signals running through it, easy or hard
+    # start screen: the logo over a circuit board with signals running through it. pick a subject, then a game
     BG, LINE, DIMT, TXT, BLUE = (8, 8, 9), (36, 36, 39), (146, 146, 152), (246, 246, 248), (255, 255, 255)
-    CARDS = [('EASY', 'everything unlocked', ['all gates, chips and scripts', 'every gas, liquid and part', 'tough parts never break']),
-             ('HARD', 'back to basics', ['circuits only get nand', 'no premixed gases', 'every part can break'])]
+    PAGES = {
+        'home': [('chem', 'Chemistry', 'gases, heat and pressure', ['Kiwi Utopia']),
+                 ('elec', 'Electricity', 'from logic gates to real boards', ['Polymer Fruit', 'Foodsafe Curium', 'Circuits'])],
+        'chem': [('gas', 'Kiwi Utopia', '2d gas lab', ['every gas, liquid and part', 'engines, reactors, wind tunnel', 'things that go boom'])],
+        'elec': [('polymer-fruit', 'Polymer Fruit', '3d breadboard', ['build it with real parts', 'esp32 and arduino', 'oscilloscope']),
+                 ('foodsafe-curium', 'Foodsafe Curium', '3d pcb workbench', ['cut, drill, trace, solder', 'bare esp32 chip', 'exports real gerbers']),
+                 ('circuit', 'Circuits', '2d logic sandbox', ['every gate, plus scripts', 'make your own chips', 'links to Kiwi Utopia'])]}
+    TITLE = {'home': 'circuits, gases, and things that go boom', 'chem': 'Chemistry', 'elec': 'Electricity'}
 
     def __init__(self):
         self.rng = random.Random(4)
         self.size, self.hot, self.t = None, -1, 0.0
-        self.glow = [0.0, 0.0]
+        self.glow = [0.0] * 4
+        self.page, self.side = 'home', None
 
     def traces(self, W, H):
         # copper traces on a grid: long straight runs with 45 degree bends, drawn once
@@ -10999,13 +11139,14 @@ class Menu:
 
     def layout(self, W, H):
         # everything scales with the window
-        k = max(0.55, min(1.35, W / 1280, H / 800))
-        cw, ch, gap = int(330 * k), int(206 * k), int(28 * k)
+        k = max(0.5, min(1.35, W / 1280, H / 800))
+        n = len(self.PAGES[self.page])
+        cw, ch, gap = int((370 if n < 3 else 330) * k), int(252 * k), int(24 * k)
         lh, th = int(210 * k), int(84 * k)
         total = lh + int(18 * k) + th + int(34 * k) + int(44 * k) + ch
         y = max(8, (H - total) // 2 - int(14 * k))
         cy = y + total - ch
-        cards = [pygame.Rect(W // 2 - cw - gap // 2 + i * (cw + gap), cy, cw, ch) for i in (0, 1)]
+        cards = [pygame.Rect((W - n * cw - (n - 1) * gap) // 2 + i * (cw + gap), cy, cw, ch) for i in range(n)]
         return k, y, lh, th, cards
 
     def draw(self, surf, dt):
@@ -11034,12 +11175,17 @@ class Menu:
         for t in ts:
             surf.blit(t, (x, y))
             x += t.get_width() + sp
-        s = font('sans', max(12, int(18 * k))).fit('circuits, gases, and things that go boom', self.DIMT, W - 40)
+        s = font('sans', max(12, int(18 * k))).fit(self.TITLE[self.page], self.DIMT if self.page == 'home' else self.TXT, W - 40)
         surf.blit(s, s.get_rect(midtop=(W // 2, y + th + int(6 * k))))
         mp = pygame.mouse.get_pos()
         for i, r in enumerate(cards):
-            nm, sub, lines = self.CARDS[i]
+            act, nm, sub, lines = self.PAGES[self.page][i]
             col = self.TXT
+            if act in SIDE:
+                if self.side and self.side.state and self.side.name == act:
+                    sub = 'unpacking...' if self.side.state == 'unpack' else 'starting...'
+                elif side_find(act) is None:
+                    sub, col = 'not in this copy', self.DIMT
             on = r.collidepoint(mp) or self.hot == i
             self.glow[i] += ((1.0 if on else 0.0) - self.glow[i]) * min(1, dt * 12)
             q = self.glow[i]
@@ -11054,57 +11200,82 @@ class Menu:
             rrect(surf, (70, 70, 75), key, 1, border_radius=int(3 * k))
             t = font('monob', int(15 * k)).fit(str(i + 1), self.DIMT, key.w - 6)
             surf.blit(t, t.get_rect(center=key.center))
-            t = font('sansb', int(30 * k)).fit(nm, col, w - key.w - 10)
-            surf.blit(t, (r.x + p, r.y + int(16 * k)))
-            t = font('sans', max(11, int(16 * k))).fit(sub, self.TXT, w)
-            surf.blit(t, (r.x + p, r.y + int(58 * k)))
+            ic = menu_icon(act, round(1.7 * k, 2), col)
+            surf.blit(ic, (r.x + p - int(3 * k), r.y + int(18 * k)))
+            t = font('sansb', int(28 * k)).fit(nm, col, w)
+            surf.blit(t, (r.x + p, r.y + int(74 * k)))
+            t = font('sans', max(11, int(16 * k))).fit(sub, col, w)
+            surf.blit(t, (r.x + p, r.y + int(112 * k)))
             for j, ln in enumerate(lines):
-                yy = r.y + int((96 + j * 30) * k)
+                yy = r.y + int((148 + j * 30) * k)
                 t = font('sans', max(11, int(15 * k))).fit(ln, self.DIMT, w - int(16 * k))
                 disc(surf, col, (r.x + p + int(4 * k), yy + t.get_height() // 2), max(2, int(3 * k)))
                 surf.blit(t, (r.x + p + int(16 * k), yy))
+        if self.page != 'home':
+            b = self.back_rect(k)
+            on = b.collidepoint(mp)
+            rrect(surf, (30, 30, 32) if on else (16, 16, 17), b, border_radius=3)
+            rrect(surf, (110, 110, 116) if on else (48, 48, 52), b, 1, border_radius=3)
+            ic = icon_img('left', self.TXT)
+            surf.blit(ic, ic.get_rect(midleft=(b.x + 8, b.centery)))
+            t = font('sansm', 14).render('Back', True, self.TXT)
+            surf.blit(t, t.get_rect(midleft=(b.x + 30, b.centery)))
+        if self.side and self.side.msg:
+            t = font('sansm', 14).fit(self.side.msg, SEL, W - 60, 0.7)
+            b = t.get_rect(midtop=(W // 2, 14)).inflate(24, 14)
+            rrect(surf, (16, 16, 17), b, border_radius=3)
+            rrect(surf, (70, 62, 40), b, 1, border_radius=3)
+            surf.blit(t, t.get_rect(center=b.center))
         f = font('sans', 12)
         if H - cards[0].bottom > 34:
             t = f.fit('by ' + BRAND, self.DIMT, W // 2 - 20)
             surf.blit(t, (14, H - t.get_height() - 10))
-            t = f.fit(('test build, ' if os.environ.get('LOGICSIM_TEST') else '') + 'esc to quit', self.DIMT, W // 2 - 20)
+            t = f.fit(('test build, ' if os.environ.get('LOGICSIM_TEST') else '') + ('esc to quit' if self.page == 'home' else 'esc to go back'), self.DIMT, W // 2 - 20)
             surf.blit(t, (W - t.get_width() - 14, H - t.get_height() - 10))
         return cards
 
+    def back_rect(self, k):
+        return pygame.Rect(14, 14 + (46 if self.side and self.side.msg else 0), 78, 32)
+
+    def go(self, page):
+        self.page, self.hot, self.glow = page, -1, [0.0] * 4
+
     def event(self, e, cards):
-        # -> 'quit', 0 easy, 1 hard, or None
+        # -> 'quit', 'gas', 'circuit', the name of a rust game, or None
+        items = self.PAGES[self.page]
+        pick = None
         if e.type == pygame.QUIT:
             return 'quit'
+        if self.side and self.side.state:
+            return None         # one thing at a time
         if e.type == pygame.MOUSEMOTION:
             self.hot = -1
         if e.type == pygame.KEYDOWN:
-            if e.key in (pygame.K_1, pygame.K_e, pygame.K_KP1):
-                return 0
-            if e.key in (pygame.K_2, pygame.K_h, pygame.K_KP2):
-                return 1
-            if e.key == pygame.K_ESCAPE:
-                return 'quit'
-            if e.key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_TAB):
-                self.hot = 1 - self.hot if self.hot >= 0 else int(e.key == pygame.K_RIGHT)
-            if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE) and self.hot >= 0:
-                return self.hot
+            n = e.key - pygame.K_1 if pygame.K_1 <= e.key <= pygame.K_9 else e.key - pygame.K_KP1 if pygame.K_KP1 <= e.key <= pygame.K_KP9 else -1
+            if 0 <= n < len(items):
+                pick = n
+            elif e.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+                if self.page != 'home':
+                    self.go('home')
+                elif e.key == pygame.K_ESCAPE:
+                    return 'quit'
+            elif e.key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_TAB):
+                d = -1 if e.key == pygame.K_LEFT else 1
+                self.hot = (self.hot + d) % len(items) if self.hot >= 0 else 0 if d > 0 else len(items) - 1
+            elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE) and self.hot >= 0:
+                pick = self.hot
         if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
-            for i, r in enumerate(cards):
-                if r.collidepoint(e.pos):
-                    return i
-        return None
-
-
-def pick_difficulty(surf):
-    # boot screen: returns True for hard, None to quit
-    clock, menu = pygame.time.Clock(), Menu()
-    while True:
-        cards = menu.draw(pygame.display.get_surface(), min(0.05, clock.tick(60) / 1000))
-        pygame.display.flip()
-        for e in pygame.event.get():
-            res = menu.event(e, cards)
-            if res is not None:
-                return None if res == 'quit' else bool(res)
+            if self.page != 'home' and self.back_rect(1).collidepoint(e.pos):
+                self.go('home')
+                return None
+            pick = next((i for i, r in enumerate(cards) if r.collidepoint(e.pos)), None)
+        if pick is None:
+            return None
+        act = items[pick][0]
+        if act in self.PAGES:
+            self.go(act)
+            return None
+        return act
 
 
 def main():
@@ -11113,18 +11284,7 @@ def main():
     pygame.display.set_caption('LAMBDA  |  ' + BRAND)
     pygame.display.set_icon(app_icon())
     pygame.display.set_mode((1280, 800), pygame.RESIZABLE)
-    if '--hard' in sys.argv:
-        choice = True
-    elif '--easy' in sys.argv:
-        choice = False
-    else:
-        choice = pick_difficulty(pygame.display.get_surface())
-    if choice is None:
-        pygame.quit()
-        return
-    if choice:
-        apply_hard()
-        pygame.display.set_caption('LAMBDA (HARD)  |  ' + BRAND)
+    adopt_hard()
     clock = pygame.time.Clock()
     app = App()
     app.load()
@@ -11139,8 +11299,30 @@ def main():
     restart = False
     frame = 0
     gas = None
-    if np is not None and os.path.exists(os.path.join(os.path.dirname(save_path()), 'gas.npz')):
-        gas = GasMode(app)      # loaded now so its circuit links keep working from the circuit screen
+    menu, side = Menu(), SideGame()
+    menu.side = side
+    hidden = False
+    in_menu = '--circuits' not in sys.argv and '--kiwi' not in sys.argv
+    app.mode = 'gas' if '--kiwi' in sys.argv else 'circuit'
+
+    def enter():
+        # gas is loaded on the way in, so its circuit links keep working from the circuit screen
+        if np is not None and gas is None and (app.mode == 'gas' or os.path.exists(os.path.join(os.path.dirname(save_path()), 'gas.npz'))):
+            return GasMode(app)
+        return gas
+
+    def leave():
+        # back to the menu, everything saved
+        if app.editing:
+            app.finish_edit(True)
+        if gas is not None:
+            gas.save()
+        app.save()
+        pygame.key.set_repeat()
+        menu.t = 0.0
+
+    if not in_menu:
+        gas = enter()
     while running:
         dt = clock.tick(60) / 1000
         frame += 1
@@ -11149,6 +11331,36 @@ def main():
             pygame.time.wait(6000)
             break
         modal = app.updater.modal()
+        if in_menu and (hidden or not modal):
+            if side.closed() and hidden:
+                hidden = False
+                show_window(True)
+            if side.state == 'start' and time.perf_counter() - side.t0 > 6:
+                side.state = 'run'
+            evs = pygame.event.get()
+            if hidden:
+                clock.tick(10)
+                continue
+            if side.state == 'run' or (side.state == 'start' and any(e.type == pygame.WINDOWFOCUSLOST for e in evs)):
+                side.state, hidden = 'run', True
+                show_window(False)
+                continue
+            cards = menu.draw(pygame.display.get_surface(), min(0.05, dt))
+            pygame.display.flip()
+            for e in evs:
+                res = menu.event(e, cards)
+                if res == 'quit':
+                    running = False
+                elif res in SIDE:
+                    side.open(res)
+                elif res:
+                    app.mode, in_menu = res, False
+                    side.msg = ''
+                    gas = enter()
+                    break
+            if app.updater.state == 'restart' and not side.state:
+                running, restart = False, True
+            continue
         if app.mode == 'gas' and gas is None:
             gas = GasMode(app)
         in_gas = app.mode == 'gas' and not modal
@@ -11161,14 +11373,22 @@ def main():
             elif e.type == pygame.KEYDOWN and e.key == pygame.K_F5 and not modal:
                 app.updater = Updater(manual=True)      # check for updates again
                 app.say('checking for updates...')
+            elif modal:
+                app.handle(e)
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and pygame.display.get_surface().get_width() >= BRAND_W \
+                    and pygame.Rect(8, 0, 140, TOPH).collidepoint(e.pos) and not app.namebox and not app.help_open:
+                in_menu = True          # the logo goes to the menu
             elif in_gas:
                 if gas.handle(e) == 'quit':
-                    running = False
+                    in_menu = True
             elif e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE and not app.editing:
                 if not app.on_escape():
-                    running = False
+                    in_menu = True
             else:
                 app.handle(e)
+        if in_menu and not modal:
+            leave()
+            continue
         if in_gas and app.mode == 'gas':
             gas.update(dt)
             gas.autosave()
@@ -11196,11 +11416,14 @@ def main():
     pygame.quit()
     if restart:     # run the freshly installed version
         try:
+            args = [a for a in sys.argv[1:] if a not in ('--easy', '--hard', '--circuits', '--kiwi')]
+            if not in_menu:
+                args.append('--kiwi' if app.mode == 'gas' else '--circuits')
             if FROZEN:
                 env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1')   # fresh unpack for the new process
-                subprocess.Popen([sys.executable] + sys.argv[1:] + (['--hard'] if HARD and '--hard' not in sys.argv else ['--easy'] if '--easy' not in sys.argv and '--hard' not in sys.argv else []), env=env)
+                subprocess.Popen([sys.executable] + args, env=env)
             else:
-                subprocess.Popen([sys.executable, os.path.abspath(__file__)] + sys.argv[1:] + (['--hard'] if HARD and '--hard' not in sys.argv else ['--easy'] if '--easy' not in sys.argv and '--hard' not in sys.argv else []))
+                subprocess.Popen([sys.executable, os.path.abspath(__file__)] + args)
         except Exception as err:
             log_update(f'restart failed: {err!r}, start the game again by hand')
 

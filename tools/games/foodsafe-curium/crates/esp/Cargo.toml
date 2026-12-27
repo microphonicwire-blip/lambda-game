@@ -1,0 +1,5 @@
+[package]
+name = "esp"
+version = "0.1.0"
+edition = "2024"
+description = "esp32-c3 emulator, no graphics in here"

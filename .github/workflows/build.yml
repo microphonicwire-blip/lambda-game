@@ -6,7 +6,73 @@ on:
 permissions:
   contents: write
 jobs:
+  games:
+    # polymer fruit and foodsafe curium. compiled once per change, after that they come from the cache
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        game: [polymer-fruit, foodsafe-curium]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: done
+        with:
+          path: out
+          key: ${{ matrix.game }}-${{ matrix.os }}-${{ hashFiles(format('tools/games/{0}/**', matrix.game), '.github/workflows/build.yml') }}
+      - name: linux libraries
+        if: runner.os == 'Linux' && steps.done.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 pkg-config mesa-vulkan-drivers xvfb
+      - name: compile
+        if: steps.done.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          # windows: no visual c++ runtime needed
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: |
+          rustup update stable --no-self-update
+          cd tools/games/${{ matrix.game }}
+          cargo +stable build --release --locked
+      - name: start it, take a picture
+        if: steps.done.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p shot
+          printf 'wait 40\nshot shot/${{ matrix.game }}.png\nwait 40\n' > play.txt
+          export POLYMER_SAVES="$PWD/try" CURIUM_SAVES="$PWD/try"
+          x=""; if [ "$RUNNER_OS" = Linux ]; then x="xvfb-run -a -s '-screen 0 1280x720x24'"; fi
+          eval timeout 600 $x tools/games/${{ matrix.game }}/target/release/${{ matrix.game }} --fast --size 960x540 --script play.txt
+          ls -la shot
+          test -s shot/${{ matrix.game }}.png
+      - name: pack
+        if: steps.done.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p out
+          e=""; if [ "$RUNNER_OS" = Windows ]; then e=.exe; fi
+          PY=$(command -v python3 || command -v python)
+          "$PY" -c "import lzma,sys; open(sys.argv[2],'wb').write(lzma.compress(open(sys.argv[1],'rb').read(), preset=9))" tools/games/${{ matrix.game }}/target/release/${{ matrix.game }}$e out/${{ matrix.game }}$e.xz
+          ls -la out tools/games/${{ matrix.game }}/target/release/${{ matrix.game }}$e
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.game }}-${{ runner.os }}
+          path: out/*
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.done.outputs.cache-hit != 'true'
+        with:
+          name: shot-${{ matrix.game }}-${{ runner.os }}
+          path: shot/*
+          if-no-files-found: ignore
+          retention-days: 3
+
   build:
+    needs: games
     strategy:
       fail-fast: false
       matrix:
@@ -35,13 +101,20 @@ jobs:
             python -m nuitka --module $m.py --output-dir=out --remove-output --no-pyi-file --assume-yes-for-downloads
           done
           ls out
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*-${{ runner.os }}
+          path: games
+          merge-multiple: true
       - name: build the exe
         shell: bash
         run: |
           mkdir pk
           cp entry.py pk/
+          cp -r games pk/games
+          ls -la pk/games
           cd pk
-          pyinstaller --onefile ${{ matrix.win }} --name logicsim --paths ../work/out --hidden-import current --hidden-import guard --collect-all numba --collect-all llvmlite --collect-all moderngl --collect-all glcontext entry.py
+          pyinstaller --onefile ${{ matrix.win }} --name logicsim --paths ../work/out --hidden-import current --hidden-import guard --collect-all numba --collect-all llvmlite --collect-all moderngl --collect-all glcontext --add-data games:games entry.py
           if [ "$RUNNER_OS" = "Linux" ]; then mv dist/logicsim dist/logicsim-linux; fi
           # not a release: a test exe with its own save folder that does not update itself
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
@@ -68,7 +141,8 @@ jobs:
           cat self.txt
           grep -q "^numba .*moderngl" self.txt
           grep -q "^kiwi utopia ok.*kernels ok" self.txt
-          code=0; timeout 60 "$exe" --easy || code=$?
+          grep -q "^rust games ok" self.txt
+          code=0; timeout 60 "$exe" --circuits || code=$?
           echo "exit $code (124 = still running after a minute, good)"
           find try -type f
           if find try -name crash.log | grep -q .; then find try -name crash.log -exec cat {} +; exit 1; fi
