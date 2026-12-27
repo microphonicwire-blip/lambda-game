@@ -62,20 +62,21 @@ jobs:
           PY=$(command -v python3 || command -v python)
           "$PY" -c "import lzma,sys; open('game$e','wb').write(lzma.decompress(open(sys.argv[1],'rb').read()))" out/${{ matrix.game }}$e.xz
           chmod +x game$e
-          printf 'wait 40\nshot shot/${{ matrix.game }}.png\nwait 1000000\n' > play.txt
+          for i in $(seq 3000); do printf 'wait 60\nshot shot/${{ matrix.game }}.png\n'; done > play.txt
           export POLYMER_SAVES="$PWD/try" CURIUM_SAVES="$PWD/try"
           if [ "$RUNNER_OS" = Linux ]; then Xvfb :7 -screen 0 1280x720x24 & export DISPLAY=:7; sleep 2; fi
           ./game$e --fast --size 960x540 --script play.txt > game.log 2>&1 &
           p=$!
           for i in $(seq 100); do
-            if [ -s shot/${{ matrix.game }}.png ] || ! kill -0 $p 2>/dev/null; then break; fi
+            # all black while shaders compile, that png is tiny
+            if [ -n "$(find shot -size +60k)" ] || ! kill -0 $p 2>/dev/null; then break; fi
             sleep 5
           done
           sleep 3
           kill $p || true
           grep -v "no vertices" game.log | tail -30
           ls -la shot
-          test -s shot/${{ matrix.game }}.png
+          [ -n "$(find shot -size +60k)" ]
       - uses: actions/upload-artifact@v4
         with:
           name: part-${{ matrix.game }}-${{ runner.os }}
