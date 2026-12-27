@@ -18,13 +18,13 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: done
         with:
           path: out
-          key: ${{ matrix.game }}-${{ matrix.os }}-${{ hashFiles(format('tools/games/{0}/**', matrix.game), '.github/workflows/build.yml') }}
+          key: ${{ matrix.game }}-${{ matrix.os }}-1-${{ hashFiles(format('tools/games/{0}/**', matrix.game)) }}
       - name: linux libraries
-        if: runner.os == 'Linux' && steps.done.outputs.cache-hit != 'true'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 pkg-config mesa-vulkan-drivers xvfb
@@ -38,17 +38,6 @@ jobs:
           rustup update stable --no-self-update
           cd tools/games/${{ matrix.game }}
           cargo +stable build --release --locked
-      - name: start it, take a picture
-        if: steps.done.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          mkdir -p shot
-          printf 'wait 40\nshot shot/${{ matrix.game }}.png\nwait 40\n' > play.txt
-          export POLYMER_SAVES="$PWD/try" CURIUM_SAVES="$PWD/try"
-          x=""; if [ "$RUNNER_OS" = Linux ]; then x="xvfb-run -a -s '-screen 0 1280x720x24'"; fi
-          eval timeout 600 $x tools/games/${{ matrix.game }}/target/release/${{ matrix.game }} --fast --size 960x540 --script play.txt
-          ls -la shot
-          test -s shot/${{ matrix.game }}.png
       - name: pack
         if: steps.done.outputs.cache-hit != 'true'
         shell: bash
@@ -58,13 +47,42 @@ jobs:
           PY=$(command -v python3 || command -v python)
           "$PY" -c "import lzma,sys; open(sys.argv[2],'wb').write(lzma.compress(open(sys.argv[1],'rb').read(), preset=9))" tools/games/${{ matrix.game }}/target/release/${{ matrix.game }}$e out/${{ matrix.game }}$e.xz
           ls -la out tools/games/${{ matrix.game }}/target/release/${{ matrix.game }}$e
+      - uses: actions/cache/save@v4
+        if: steps.done.outputs.cache-hit != 'true'
+        with:
+          path: out
+          key: ${{ steps.done.outputs.cache-primary-key }}
+      - name: start it, wait for a picture
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          # no gpu here, so the picture takes a while. it only shows up when the game really draws
+          e=""; if [ "$RUNNER_OS" = Windows ]; then e=.exe; fi
+          mkdir -p shot
+          PY=$(command -v python3 || command -v python)
+          "$PY" -c "import lzma,sys; open('game$e','wb').write(lzma.decompress(open(sys.argv[1],'rb').read()))" out/${{ matrix.game }}$e.xz
+          chmod +x game$e
+          printf 'wait 40\nshot shot/${{ matrix.game }}.png\nwait 1000000\n' > play.txt
+          export POLYMER_SAVES="$PWD/try" CURIUM_SAVES="$PWD/try"
+          if [ "$RUNNER_OS" = Linux ]; then Xvfb :7 -screen 0 1280x720x24 & export DISPLAY=:7; sleep 2; fi
+          ./game$e --fast --size 960x540 --script play.txt > game.log 2>&1 &
+          p=$!
+          for i in $(seq 100); do
+            if [ -s shot/${{ matrix.game }}.png ] || ! kill -0 $p 2>/dev/null; then break; fi
+            sleep 5
+          done
+          sleep 3
+          kill $p || true
+          grep -v "no vertices" game.log | tail -30
+          ls -la shot
+          test -s shot/${{ matrix.game }}.png
       - uses: actions/upload-artifact@v4
         with:
           name: part-${{ matrix.game }}-${{ runner.os }}
           path: out/*
           retention-days: 3
       - uses: actions/upload-artifact@v4
-        if: always() && steps.done.outputs.cache-hit != 'true'
+        if: always()
         with:
           name: shot-${{ matrix.game }}-${{ runner.os }}
           path: shot/*
